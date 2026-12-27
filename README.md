@@ -12,8 +12,8 @@ Feature of [Clash.Meta](https://github.com/MetaCubeX/Clash.Meta)
 
 ### Requirement
 
-- Android 5.0+ (minimum)
-- Android 7.0+ (recommend)
+- Android 10+ (recommended)
+- Android 5.0+ remains installable because the upstream `minSdk` is 21
 - `armeabi-v7a` , `arm64-v8a`, `x86` or `x86_64` Architecture
 
 ### Build
