@@ -122,7 +122,7 @@ internal data class ConnectionFilter(
         }
         val sorted = items.sortedWith((if (descending) order.reversed() else order).thenBy { it.info.id })
         val groups = if (group == ConnectionGroup.None) emptyMap() else sorted.groupBy(::groupName)
-        val rows = if (groups.isEmpty()) sorted.map { ConnectionItem.Card(it) } else buildList {
+        val rows: List<ConnectionItem> = if (groups.isEmpty()) sorted.map { ConnectionItem.Card(it) } else buildList {
             for ((key, members) in groups) {
                 val expanded = key !in collapsed
                 add(ConnectionItem.Header(key, members.size, expanded))
