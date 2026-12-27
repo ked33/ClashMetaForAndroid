@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="connections">连接</string>
+    <string name="connections_summary">查看实时流量和管理连接</string>
+    <string name="connections_pause">暂停</string>
+    <string name="connections_resume">继续</string>
+    <string name="connections_active">活动</string>
+    <string name="connections_all">全部</string>
+    <string name="connections_closed">已关闭</string>
+    <string name="connections_search">搜索连接</string>
+    <string name="connections_empty">暂无连接</string>
+    <string name="connections_no_results">没有符合条件的连接</string>
+    <string name="connections_disconnect">断开</string>
+    <string name="connections_disconnect_all">断开全部</string>
+    <string name="connections_disconnect_matches">断开筛选结果</string>
+    <string name="connections_confirm_all">断开当前全部活动连接？应用可能会自动重连。</string>
+    <string name="connections_confirm_matches">断开符合筛选条件的 %1$d 条活动连接？</string>
+    <string name="connections_clear">清空关闭记录</string>
+    <string name="connections_failed">刷新连接失败</string>
+    <string name="connections_action_failed">部分连接未能断开，可能已关闭。</string>
+    <string name="connections_source">源 IP</string>
+    <string name="connections_exclude">隐藏匹配项（正则表达式）</string>
+    <string name="connections_invalid_regex">正则表达式无效</string>
+    <string name="connections_group">分组方式</string>
+    <string name="connections_collapse">折叠所有分组</string>
+    <string name="connections_expand">展开所有分组</string>
+    <string name="connections_asc">升序</string>
+    <string name="connections_desc">降序</string>
+    <string name="connections_total">累计  ↓ %1$s    ↑ %2$s</string>
+    <string name="connections_details">连接详情</string>
+    <string name="connections_overview">概览</string>
+    <string name="connections_raw">原始数据</string>
+    <string name="connections_chain">代理链</string>
+    <string name="connections_geo">GeoIP / ASN</string>
+    <string name="connections_last">连接已关闭，仅保留最后一次采样数据。</string>
+    <string name="connections_unavailable">暂时无法获取完整详情，显示最后一次采样数据。</string>
+    <string name="connections_no_geo">核心未返回 GeoIP 或 ASN 数据</string>
+    <string name="connections_target">目标地址</string>
+    <string name="connections_ip">目标 IP</string>
+    <string name="connections_origin">来源</string>
+    <string name="connections_process">进程</string>
+    <string name="connections_network">网络</string>
+    <string name="connections_start">开始时间</string>
+    <string name="connections_end">检测到关闭</string>
+    <string name="connections_traffic">流量</string>
+    <string name="connections_provider">提供者</string>
+    <string name="connections_inbound">入站</string>
+    <string name="connections_sniff">嗅探域名</string>
+    <string name="connections_compact">紧凑卡片</string>
+    <string name="connections_detailed">详细卡片</string>
+    <string name="connections_count">匹配 %1$d 条</string>
+
+    <string-array name="connections_sort_options">
+        <item>开始时间</item>
+        <item>下载量</item>
+        <item>上传量</item>
+        <item>下载速度</item>
+        <item>上传速度</item>
+        <item>主机</item>
+        <item>源 IP</item>
+        <item>进程</item>
+        <item>规则</item>
+        <item>代理节点</item>
+    </string-array>
+    <string-array name="connections_group_options">
+        <item>不分组</item>
+        <item>主机</item>
+        <item>源 IP</item>
+        <item>进程</item>
+        <item>规则</item>
+        <item>代理链</item>
+        <item>网络</item>
+    </string-array>
+</resources>

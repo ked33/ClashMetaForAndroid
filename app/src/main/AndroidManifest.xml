@@ -133,6 +133,12 @@
             android:exported="false"
             android:label="@string/proxy" />
         <activity
+            android:name=".ConnectionsActivity"
+            android:configChanges="uiMode"
+            android:exported="false"
+            android:label="@string/connections"
+            android:windowSoftInputMode="adjustResize|stateHidden" />
+        <activity
             android:name=".ProvidersActivity"
             android:configChanges="uiMode"
             android:exported="false"

@@ -107,6 +107,16 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginVertical="@dimen/main_card_margin_vertical"
+                    android:onClick="@{() -> self.request(Request.OpenConnections)}"
+                    android:visibility="@{clashRunning &amp;&amp; profileLoaded ? View.VISIBLE : View.GONE}"
+                    app:icon="@drawable/ic_baseline_swap_vert"
+                    app:subtext="@string/connections_summary"
+                    app:text="@string/connections" />
+
+                <com.github.kr328.clash.design.view.LargeActionCard
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginVertical="@dimen/main_card_margin_vertical"
                     android:onClick="@{() -> self.request(Request.OpenProfiles)}"
                     app:icon="@drawable/ic_baseline_view_list"
                     app:subtext="@{profileName != null ? @string/format_profile_activated(profileName) : @string/not_selected}"

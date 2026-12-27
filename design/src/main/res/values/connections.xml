@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="connections">Connections</string>
+    <string name="connections_summary">View traffic and disconnect connections</string>
+    <string name="connections_pause">Pause</string>
+    <string name="connections_resume">Resume</string>
+    <string name="connections_active">Active</string>
+    <string name="connections_all">All</string>
+    <string name="connections_closed">Closed</string>
+    <string name="connections_search">Search connections</string>
+    <string name="connections_empty">No connections</string>
+    <string name="connections_no_results">No matching connections</string>
+    <string name="connections_disconnect">Disconnect</string>
+    <string name="connections_disconnect_all">Disconnect all</string>
+    <string name="connections_disconnect_matches">Disconnect filtered connections</string>
+    <string name="connections_confirm_all">Disconnect all active connections? Apps may reconnect automatically.</string>
+    <string name="connections_confirm_matches">Disconnect the %1$d matching active connections?</string>
+    <string name="connections_clear">Clear closed connections</string>
+    <string name="connections_failed">Could not refresh connections</string>
+    <string name="connections_action_failed">Could not disconnect some connections. They may already be closed.</string>
+    <string name="connections_source">Source IP</string>
+    <string name="connections_exclude">Hide matches (regular expression)</string>
+    <string name="connections_invalid_regex">Invalid regular expression</string>
+    <string name="connections_group">Group by</string>
+    <string name="connections_collapse">Collapse all groups</string>
+    <string name="connections_expand">Expand all groups</string>
+    <string name="connections_asc">Ascending</string>
+    <string name="connections_desc">Descending</string>
+    <string name="connections_total">Total  ↓ %1$s    ↑ %2$s</string>
+    <string name="connections_details">Connection details</string>
+    <string name="connections_overview">Overview</string>
+    <string name="connections_raw">Raw data</string>
+    <string name="connections_chain">Proxy chain</string>
+    <string name="connections_geo">GeoIP / ASN</string>
+    <string name="connections_last">Only the last sample is available for this closed connection.</string>
+    <string name="connections_unavailable">Full details unavailable. Showing the last sample.</string>
+    <string name="connections_no_geo">No GeoIP or ASN data from the core</string>
+    <string name="connections_target">Destination</string>
+    <string name="connections_ip">Destination IP</string>
+    <string name="connections_origin">Source</string>
+    <string name="connections_process">Process</string>
+    <string name="connections_network">Network</string>
+    <string name="connections_start">Started</string>
+    <string name="connections_end">Last seen closed</string>
+    <string name="connections_traffic">Traffic</string>
+    <string name="connections_provider">Provider</string>
+    <string name="connections_inbound">Inbound</string>
+    <string name="connections_sniff">Sniffed host</string>
+    <string name="connections_compact">Compact cards</string>
+    <string name="connections_detailed">Detailed cards</string>
+    <string name="connections_count">%1$d matches</string>
+
+    <string-array name="connections_sort_options">
+        <item>Start time</item>
+        <item>Download</item>
+        <item>Upload</item>
+        <item>Download speed</item>
+        <item>Upload speed</item>
+        <item>Host</item>
+        <item>Source IP</item>
+        <item>Process</item>
+        <item>Rule</item>
+        <item>Proxy</item>
+    </string-array>
+    <string-array name="connections_group_options">
+        <item>No grouping</item>
+        <item>Host</item>
+        <item>Source IP</item>
+        <item>Process</item>
+        <item>Rule</item>
+        <item>Proxy chain</item>
+        <item>Network</item>
+    </string-array>
+</resources>

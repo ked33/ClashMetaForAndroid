@@ -177,7 +177,7 @@ jobs:
         working-directory: core/src/main/golang
         env:
           CGO_ENABLED: "1"
-        run: go test -race -timeout 30s ./native/progress
+        run: go test -race -timeout 30s ./native/progress ./native/tunnel
 
       - name: Release Build (meta / arm64-v8a only)
         run: ./gradlew --no-daemon --build-cache app:assembleMetaRelease

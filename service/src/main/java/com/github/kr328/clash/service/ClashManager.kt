@@ -30,6 +30,14 @@ class ClashManager(private val context: Context) : IClashManager,
         return Clash.queryTrafficTotal()
     }
 
+    override fun queryConnections() = ConnectionSnapshot(Clash.queryConnections())
+
+    override fun queryConnection(id: String): String? = Clash.queryConnection(id)
+
+    override fun closeConnection(id: String): Boolean = Clash.closeConnection(id)
+
+    override fun closeAllConnections() = Clash.closeAllConnections()
+
     override fun queryProxyGroupNames(excludeNotSelectable: Boolean): List<String> {
         return Clash.queryGroupNames(excludeNotSelectable)
     }

@@ -71,6 +71,14 @@ class MainActivity : BaseActivity<MainDesign>() {
                                 startActivity(ProxyActivity::class.intent)
                             }
                         }
+                        MainDesign.Request.OpenConnections -> {
+                            val status = withContext(Dispatchers.IO) {
+                                StatusClient(this@MainActivity).serviceStatus()
+                            }
+                            if (status.running && status.profileLoaded) {
+                                startActivity(ConnectionsActivity::class.intent)
+                            }
+                        }
                         MainDesign.Request.OpenProfiles ->
                             startActivity(ProfilesActivity::class.intent)
                         MainDesign.Request.OpenProviders -> {
