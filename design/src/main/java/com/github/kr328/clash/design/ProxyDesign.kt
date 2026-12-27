@@ -532,6 +532,13 @@ class ProxyDesign(
     }
 
     internal fun latest(source: Source, name: String) = delays[source]?.get(name) ?: delays[null]?.get(name)
+    internal fun isNodeTesting(source: Source, name: String): Boolean {
+        val testing = Test(source, name) in running ||
+            Test(source) in running || Test(null) in running
+        return testing && latest(source, name) == null
+    }
+    internal fun isGroupTesting(source: Source) =
+        Test(source) in running || Test(null) in running
     internal fun select(source: Source, name: String) {
         requests.trySend(Request.Select(source.name,name,prefs.disconnect))
     }
@@ -557,6 +564,9 @@ class ProxyDesign(
         for (result in batch) map[result.name] = result.delay
         pages.redraw()
         visibleCards().forEach { it.drawLatency() }
+        // The core has recorded each completed node before delivering its result.
+        // Re-query node pages now so delay ordering changes during the test.
+        pages.invalidate()
     }
     fun finishTest(request: Request.TestNodes, success: Boolean) {
         val test = request.target()

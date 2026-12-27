@@ -175,8 +175,9 @@ internal class GroupCard(
     }
 
     fun drawLatency() {
-        val busy = page.running.contains(Test(source)) || Test(null) in page.running
-        val delay = page.latest(source, row.now) ?: row.delay
+        val measured = page.latest(source, row.now)
+        val busy = page.isGroupTesting(source) && measured == null
+        val delay = measured ?: row.delay
         latency.text = when { busy -> "···"; delay > 0 -> delay.toString(); else -> "ϟ" }
         latency.contentDescription = c.getString(if (busy) R.string.dash_testing else R.string.dash_test) + " " + row.name
         latency.setTextColor(when { delay <= 0 -> style.muted; delay < 400 -> style.primary; delay < 800 -> style.text; else -> style.error })
@@ -271,10 +272,7 @@ internal class GroupCard(
     private fun bindGrid() {
         if (!opened) return
         val child = grid ?: NodeGrid(style,page.pages,prefs,overlay,::select,::test,
-            { page.latest(source,it) }, {
-                Test(source, it) in page.running ||
-                    Test(source) in page.running || Test(null) in page.running
-            }).also {
+            { page.latest(source,it) }, { page.isNodeTesting(source,it) }).also {
             grid = it
             root.addView(it.view, LinearLayout.LayoutParams(MATCH,c.dp(68),if (overlay) 1f else 0f).apply {
                 topMargin = c.dp(8)
