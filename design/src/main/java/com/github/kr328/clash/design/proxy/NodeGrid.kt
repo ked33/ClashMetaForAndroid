@@ -29,11 +29,16 @@ internal class NodePages(
 ) {
     private val pages = android.util.LruCache<DashboardQuery, DashboardResult>(12)
     private val live = mutableSetOf<NodeGrid>()
+    private var pendingSort: Job? = null
     val pool = RecyclerView.RecycledViewPool()
     var active = false
         set(value) {
             field = value
-            if (!value) live.forEach { it.pause() }
+            if (!value) {
+                pendingSort?.cancel()
+                pendingSort = null
+                live.forEach { it.pause() }
+            }
         }
     var version: Long = System.nanoTime()
         private set
@@ -41,9 +46,21 @@ internal class NodePages(
     fun attach(grid: NodeGrid) { live.add(grid) }
     fun detach(grid: NodeGrid) { live.remove(grid) }
     fun invalidate(focus: String = "", group: String? = null) {
+        pendingSort?.cancel()
+        pendingSort = null
         version++
         pages.evictAll()
         live.toList().forEach { it.reload(if (group == it.source.name) focus else "") }
+    }
+    fun delaysChanged() {
+        if (!active || pendingSort != null) return
+        // Keep the current page query alive even when results arrive faster than IPC.
+        // All batches received while it runs share one follow-up query.
+        pendingSort = scope.launch(Dispatchers.Main) {
+            live.mapNotNull { it.reloadJob }.joinAll()
+            pendingSort = null
+            if (active) invalidate()
+        }
     }
     fun redraw() = live.forEach { it.redraw() }
     fun fetch(q: DashboardQuery, done: (DashboardResult?) -> Unit): Job =
@@ -83,6 +100,7 @@ internal class NodeGrid(
     private var selectable = false
     private var pendingFocus = -1
     private val jobs = mutableMapOf<Int, Job>()
+    val reloadJob: Job? get() = jobs[-1]
     private val loaded = object : LinkedHashMap<Int, DashboardResult>(4, .75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, DashboardResult>) = size > 3
     }

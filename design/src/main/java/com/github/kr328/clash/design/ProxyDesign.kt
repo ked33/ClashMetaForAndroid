@@ -549,6 +549,14 @@ class ProxyDesign(
                 (it.node == null || test.node == null || it.node == test.node) }) return
         val automatic = source != null && !source.provider && test.node == null && groups[source.name]?.automatic == true
         if (source != null && automatic && groups[source.name]?.fixed == true) message(R.string.dash_auto_reset)
+        // A previous test may still be waiting for its summary refresh.
+        if (source == null) {
+            pendingDelayClears.clear()
+            delays.clear()
+        } else {
+            pendingDelayClears.remove(source)
+            if (test.node == null) delays.remove(source) else delays[source]?.remove(test.node)
+        }
         running.add(test)
         val settings = TestSettings(source?.provider == true,source == null,prefs.url,prefs.timeout)
         requests.trySend(Request.TestNodes(source?.name,test.node,settings,automatic))
@@ -558,15 +566,13 @@ class ProxyDesign(
     private fun Request.TestNodes.target() = Test(name?.let { Source(it,settings.provider) },node)
 
     fun results(request: Request.TestNodes, batch: List<ProxyDelay>) {
-        if (!active) return
+        if (!active || batch.isEmpty()) return
         val target = request.target().source
         val map = delays.getOrPut(target) { mutableMapOf() }
         for (result in batch) map[result.name] = result.delay
         pages.redraw()
         visibleCards().forEach { it.drawLatency() }
-        // The core has recorded each completed node before delivering its result.
-        // Re-query node pages now so delay ordering changes during the test.
-        pages.invalidate()
+        if (prefs.sort.endsWith("delay") || prefs.hide) pages.delaysChanged()
     }
     fun finishTest(request: Request.TestNodes, success: Boolean) {
         val test = request.target()
