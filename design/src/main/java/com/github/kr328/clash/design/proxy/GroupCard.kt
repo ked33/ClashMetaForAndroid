@@ -271,7 +271,10 @@ internal class GroupCard(
     private fun bindGrid() {
         if (!opened) return
         val child = grid ?: NodeGrid(style,page.pages,prefs,::select,::test,
-            { page.latest(source,it) }, { Test(source,it) in page.running }).also {
+            { page.latest(source,it) }, {
+                Test(source, it) in page.running ||
+                    Test(source) in page.running || Test(null) in page.running
+            }).also {
             grid = it
             root.addView(it.view, LinearLayout.LayoutParams(MATCH,c.dp(68),if (overlay) 1f else 0f).apply {
                 topMargin = c.dp(8)

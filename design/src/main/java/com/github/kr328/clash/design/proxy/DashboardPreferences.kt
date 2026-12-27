@@ -10,6 +10,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
+internal const val FULL_NODE_NAME_LINES = 0
+
 internal data class Folder(
     val id: String = UUID.randomUUID().toString(),
     val title: String,
@@ -49,6 +51,9 @@ internal class DashboardPreferences(context: Context, profile: String, legacy: U
 
     var dual = flag("dual", true)
     var compact = flag("compact")
+    var nodeNameLines = prefs.getInt("nodeNameLines", 1).let {
+        if (it in FULL_NODE_NAME_LINES..5) it else 1
+    }
     var width = prefs.getInt("width", 0)
     val minWidth get() = width.takeIf { it > 0 } ?: if (compact) 130 else 145
     var hide = flag("hide")
@@ -96,6 +101,7 @@ internal class DashboardPreferences(context: Context, profile: String, legacy: U
     fun save() = prefs.edit {
         putBoolean("dual", dual)
         putBoolean("compact", compact)
+        putInt("nodeNameLines", nodeNameLines)
         putInt("width", width)
         putBoolean("hide", hide)
         putBoolean("sections", sections)

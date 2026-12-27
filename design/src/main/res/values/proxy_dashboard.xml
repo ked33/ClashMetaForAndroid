@@ -35,6 +35,13 @@
     <string name="dash_delay_down">Latency descending</string>
     <string name="dash_dual">Two-column groups</string>
     <string name="dash_small">Compact cards</string>
+    <string name="dash_node_name_lines">Node name lines</string>
+    <string name="dash_node_name_line_1">1 line</string>
+    <string name="dash_node_name_line_2">2 lines</string>
+    <string name="dash_node_name_line_3">3 lines</string>
+    <string name="dash_node_name_line_4">4 lines</string>
+    <string name="dash_node_name_line_5">5 lines</string>
+    <string name="dash_node_name_full">Full name</string>
     <string name="dash_min_width">Minimum node width (dp)</string>
     <string name="dash_by_provider">Group nodes by provider</string>
     <string name="dash_hide_down">Hide unavailable nodes</string>

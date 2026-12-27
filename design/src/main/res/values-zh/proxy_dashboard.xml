@@ -35,6 +35,13 @@
     <string name="dash_delay_down">延迟降序</string>
     <string name="dash_dual">双列分组</string>
     <string name="dash_small">紧凑节点卡片</string>
+    <string name="dash_node_name_lines">节点名称显示行数</string>
+    <string name="dash_node_name_line_1">1 行</string>
+    <string name="dash_node_name_line_2">2 行</string>
+    <string name="dash_node_name_line_3">3 行</string>
+    <string name="dash_node_name_line_4">4 行</string>
+    <string name="dash_node_name_line_5">5 行</string>
+    <string name="dash_node_name_full">完整名称</string>
     <string name="dash_min_width">节点最小宽度 (dp)</string>
     <string name="dash_by_provider">按提供商分区</string>
     <string name="dash_hide_down">隐藏不可用节点</string>

@@ -65,6 +65,7 @@ class ProxyDesign(
         private set
     internal var manageHidden = false
     private var twoColumns = false
+    private val pendingDelayClears = mutableSetOf<Source>()
     private val dialogs = DashboardDialogs(this)
     override val root = FrameLayout(context)
     private val body = context.column()
@@ -383,6 +384,8 @@ class ProxyDesign(
                 }
                 if (loaded) pages.invalidate()
                 loaded = true
+                pendingDelayClears.forEach { delays.remove(it) }
+                pendingDelayClears.clear()
                 controls()
                 scheduleSearch()
                 syncPanel()
@@ -558,7 +561,10 @@ class ProxyDesign(
     fun finishTest(request: Request.TestNodes, success: Boolean) {
         val test = request.target()
         running.remove(test)
-        if (running.none { it.source == test.source }) delays.remove(test.source)
+        if (running.none { it.source == test.source }) {
+            if (active && test.source != null) pendingDelayClears.add(test.source)
+            else delays.remove(test.source)
+        }
         if (active) {
             if (success && test.node == null) message(R.string.dash_tested)
             redraw()
@@ -601,6 +607,10 @@ class ProxyDesign(
                 }
                 if (prefs.globalMode && effective == TunnelState.Mode.Global) applyFilter()
                 syncPanel()
+                if (key in pendingDelayClears) {
+                    delays.remove(key)
+                    pendingDelayClears.remove(key)
+                }
                 pages.invalidate(focus,key.name)
             } catch (cancel: CancellationException) {
                 throw cancel
@@ -672,6 +682,7 @@ class ProxyDesign(
         running.clear()
         updating.clear()
         revisions.clear()
+        pendingDelayClears.clear()
         restoring = true
         dragging = false
         body.visible(false)
@@ -685,6 +696,7 @@ class ProxyDesign(
         refreshJob?.cancel()
         pages.active = false
         revisions.clear()
+        pendingDelayClears.clear()
         icons.stop()
         visibleCards().forEach { it.pause() }
         delays.clear()

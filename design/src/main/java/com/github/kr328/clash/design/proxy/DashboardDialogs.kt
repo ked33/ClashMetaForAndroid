@@ -70,6 +70,18 @@ internal class DashboardDialogs(private val page: ProxyDesign) {
         val sort = body.choice(R.string.dash_sort, orderLabels, orders.indexOf(prefs.sort))
         val dual = body.check(R.string.dash_dual, prefs.dual)
         val compact = body.check(R.string.dash_small, prefs.compact)
+        val nameLines = body.choice(
+            R.string.dash_node_name_lines,
+            listOf(
+                R.string.dash_node_name_line_1,
+                R.string.dash_node_name_line_2,
+                R.string.dash_node_name_line_3,
+                R.string.dash_node_name_line_4,
+                R.string.dash_node_name_line_5,
+                R.string.dash_node_name_full,
+            ),
+            if (prefs.nodeNameLines == FULL_NODE_NAME_LINES) 5 else prefs.nodeNameLines - 1,
+        )
         val sections = body.check(R.string.dash_by_provider, prefs.sections)
         val hide = body.check(R.string.dash_hide_down, prefs.hide)
         val manage = body.check(R.string.dash_manage_hidden, page.manageHidden)
@@ -100,6 +112,11 @@ internal class DashboardDialogs(private val page: ProxyDesign) {
             prefs.sort = orders[sort.selectedItemPosition]
             prefs.dual = dual.isChecked
             prefs.compact = compact.isChecked
+            prefs.nodeNameLines = if (nameLines.selectedItemPosition == 5) {
+                FULL_NODE_NAME_LINES
+            } else {
+                nameLines.selectedItemPosition + 1
+            }
             prefs.sections = sections.isChecked
             prefs.hide = hide.isChecked
             page.manageHidden = manage.isChecked

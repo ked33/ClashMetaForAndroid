@@ -184,8 +184,12 @@ internal class NodeGrid(
         layout.scrollToPositionWithOffset(index, ((view.layoutParams.height - rowHeight()) / 2).coerceAtLeast(0))
     }
 
-    private fun rowHeight() = ctx.dp((if (prefs.compact) 48 else 60) + 8 +
+    private fun baseRowHeight() = ctx.dp((if (prefs.compact) 48 else 60) + 8 +
         (max(0f, ctx.resources.configuration.fontScale - 1) * 34).toInt())
+
+    private fun rowHeight() = baseRowHeight() + ctx.dp(
+        ((if (prefs.nodeNameLines == FULL_NODE_NAME_LINES) 5 else prefs.nodeNameLines) - 1) * 18
+    )
 
     private fun resize() {
         val rows = if (source.sections && total > 0) total else (itemCount + layout.spanCount - 1) / layout.spanCount
@@ -226,7 +230,6 @@ internal class NodeGrid(
     override fun onBindViewHolder(holder: Holder, position: Int) {
         val item = at(position)
         if (item == null) load(position / PAGE)
-        holder.card.layoutParams = RecyclerView.LayoutParams(MATCH, rowHeight())
         render(holder.card, item)
     }
 
@@ -238,8 +241,9 @@ internal class NodeGrid(
             else -> R.string.dash_loading
         }
         card.bind(item, name == selected && name.isNotEmpty(),
-            latest(name) ?: item?.delay ?: 0, testing(name), prefs.compact, placeholder,
+            latest(name) ?: item?.delay ?: 0, testing(name), prefs.compact, prefs.nodeNameLines, placeholder,
             if (selectable) select else null, test)
+        card.layoutParams = RecyclerView.LayoutParams(MATCH, card.requiredHeight(baseRowHeight()))
     }
     override fun onViewRecycled(holder: Holder) = holder.card.clear()
 }
@@ -255,8 +259,11 @@ internal class NodeCard(private val colors: Palette) : View(colors.ctx) {
     private var title = ""
     private var subtitle = ""
     private var latency = ""
-    private var displayTitle: CharSequence = ""
     private var displaySubtitle: CharSequence = ""
+    private var titleLines: List<CharSequence> = listOf("")
+    private var titleLineHeight = 0f
+    private var nameLineLimit = 1
+    private var baseHeight = 0
     private var compact = false
     private var onTest: ((String) -> Unit)? = null
     private var onSelect: ((String) -> Unit)? = null
@@ -285,8 +292,10 @@ internal class NodeCard(private val colors: Palette) : View(colors.ctx) {
     }
 
     fun bind(node: DashboardNode?, selected: Boolean, delay: Int, testing: Boolean,
-             small: Boolean, placeholder: Int, select: ((String) -> Unit)?, test: (String) -> Unit) {
+             small: Boolean, nameLines: Int, placeholder: Int,
+             select: ((String) -> Unit)?, test: (String) -> Unit) {
         val old = item
+        val lineSettingChanged = nameLineLimit != nameLines
         item = node
         onSelect = select
         onTest = test
@@ -295,16 +304,22 @@ internal class NodeCard(private val colors: Palette) : View(colors.ctx) {
         isClickable = node != null && !node.section && select != null
         isFocusable = node != null && !node.section
         isLongClickable = isFocusable
-        if (old != node || compact != small || node == null) {
+        if (old != node || compact != small || lineSettingChanged || node == null) {
             title = node?.name ?: context.getString(placeholder)
             subtitle = node?.let { if (it.now.isEmpty()) it.type else it.type + " · " + it.now }.orEmpty()
             compact = small
+            nameLineLimit = nameLines
             fit(width)
         }
         latency = when { testing -> "···"; delay > 0 -> delay.toString(); else -> "ϟ" }
         contentDescription = listOf(title, subtitle, if (testing) context.getString(R.string.dash_testing) else latency)
             .joinToString(" ")
         invalidate()
+    }
+
+    fun requiredHeight(baseHeight: Int): Int {
+        this.baseHeight = baseHeight
+        return (baseHeight + (titleLines.size - 1) * titleLineHeight).toInt()
     }
 
     override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
@@ -335,11 +350,47 @@ internal class NodeCard(private val colors: Palette) : View(colors.ctx) {
     private fun fit(w: Int) {
         val usable = (w - density * if (compact) 16 else 24).coerceAtLeast(0f)
         paint.textSize = scaled * if (compact) 12 else 14
-        displayTitle = TextUtils.ellipsize(title, paint, usable, TextUtils.TruncateAt.END)
+        titleLineHeight = paint.fontMetrics.run { bottom - top }
+        titleLines = wrapTitle(usable)
         paint.textSize = scaled * 12
         displaySubtitle = TextUtils.ellipsize(subtitle, paint, (usable - 45 * density).coerceAtLeast(0f), TextUtils.TruncateAt.END)
     }
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) = fit(w)
+
+    private fun wrapTitle(maxWidth: Float): List<CharSequence> {
+        if (title.isEmpty() || maxWidth <= 0f) return listOf(title)
+        val lines = mutableListOf<String>()
+        var start = 0
+        while (start < title.length) {
+            val count = paint.breakText(title, start, title.length, true, maxWidth, null)
+            if (count <= 0) break
+            var end = start + count
+            if (end < title.length) {
+                val whitespace = title.substring(start, end).indexOfLast { it.isWhitespace() }
+                if (whitespace > 0) end = start + whitespace
+            }
+            lines += title.substring(start, end).trim()
+            start = end
+            while (start < title.length && title[start].isWhitespace()) start++
+        }
+        if (lines.isEmpty()) return listOf(title)
+        if (nameLineLimit == FULL_NODE_NAME_LINES || lines.size <= nameLineLimit) return lines
+        return lines.take(nameLineLimit).toMutableList().also { limited ->
+            val last = limited.lastIndex
+            limited[last] = TextUtils.ellipsize(
+                limited[last] + "…", paint, maxWidth, TextUtils.TruncateAt.END
+            ).toString()
+        }
+    }
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        fit(w)
+        if (baseHeight <= 0) return
+        val params = layoutParams ?: return
+        val height = requiredHeight(baseHeight)
+        if (params.height != height) {
+            params.height = height
+            layoutParams = params
+        }
+    }
     override fun onDraw(canvas: Canvas) {
         val d = density
         val left = if (compact) 8*d else 12*d
@@ -348,8 +399,18 @@ internal class NodeCard(private val colors: Palette) : View(colors.ctx) {
         if (!simple) canvas.drawRoundRect(4*d,4*d,width-4*d,height-4*d,6*d,6*d,paint)
         paint.color = if (active) colors.onPrimary else colors.text
         paint.textSize = scaled * if (compact) 12 else 14
-        canvas.drawText(displayTitle,0,displayTitle.length,left,if (simple) height/2f+4*d else left-paint.ascent(),paint)
-        if (simple) return
+        if (simple) {
+            val first = (height - titleLineHeight * titleLines.size) / 2f - paint.ascent()
+            titleLines.forEachIndexed { index, line ->
+                val baseline = first + index * titleLineHeight
+                canvas.drawText(line,0,line.length,left,baseline,paint)
+            }
+            return
+        }
+        titleLines.forEachIndexed { index, line ->
+            val baseline = left - paint.ascent() + index * titleLineHeight
+            canvas.drawText(line,0,line.length,left,baseline,paint)
+        }
         paint.textSize = 12*scaled
         paint.color = if (active) colors.onPrimary else colors.muted
         val y = height - left - 7*d
