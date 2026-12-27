@@ -51,6 +51,7 @@ class ConnectionsDesign(context: Context) : Design<ConnectionsDesign.Request>(co
         binding.list.itemAnimator = null
         tabs.forEach { binding.tabs.addTab(binding.tabs.newTab().setText(it)) }
         binding.tabs.onSelected { change(filter.copy(view = ConnectionView.entries[it])) }
+        binding.disconnectAll.setOnClickListener { confirmDisconnect(null) }
         binding.pause.setOnClickListener { requests.trySend(Request.TogglePause) }
         binding.actions.setOnClickListener { actions() }
         binding.search.doAfterTextChanged { change(filter.copy(query = it.toString().trim())) }
@@ -173,10 +174,9 @@ class ConnectionsDesign(context: Context) : Design<ConnectionsDesign.Request>(co
     private fun actions() {
         val menu = PopupMenu(context, binding.actions)
         val result = results
-        if (result != null && result.activeIds.isNotEmpty()) {
-            val label = if (filter.filtered) R.string.connections_disconnect_matches else R.string.connections_disconnect_all
-            menu.menu.add(label).setOnMenuItemClickListener {
-                confirmDisconnect(if (filter.filtered) result.activeIds else null)
+        if (filter.filtered && result != null && result.activeIds.isNotEmpty()) {
+            menu.menu.add(R.string.connections_disconnect_matches).setOnMenuItemClickListener {
+                confirmDisconnect(result.activeIds)
                 true
             }
         }

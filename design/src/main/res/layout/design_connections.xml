@@ -33,6 +33,13 @@
                     android:layout_weight="1" />
 
                 <Button
+                    android:id="@+id/disconnect_all"
+                    style="@style/Widget.MaterialComponents.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/connections_disconnect_all" />
+
+                <Button
                     android:id="@+id/pause"
                     style="@style/Widget.MaterialComponents.Button.TextButton"
                     android:layout_width="wrap_content"
