@@ -146,7 +146,7 @@ func QuerySelectorNow(name string) (string, bool) {
 	return g.Now(), true
 }
 
-func PatchSelector(selector, name string) bool {
+func PatchSelector(selector, name string, disconnect bool) bool {
 	p := tunnel.Proxies()[selector]
 
 	if p == nil {
@@ -177,7 +177,9 @@ func PatchSelector(selector, name string) bool {
 
 	log.Infoln("Patch selector %s -> %s", selector, name)
 
-	closeConnByGroup(selector)
+	if disconnect {
+		closeConnByGroup(selector)
+	}
 
 	return true
 }

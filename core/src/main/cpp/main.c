@@ -197,19 +197,33 @@ Java_com_github_kr328_clash_core_bridge_Bridge_nativeQuerySelectorNow(JNIEnv *en
     return new_string(response);
 }
 
+JNIEXPORT jstring JNICALL
+Java_com_github_kr328_clash_core_bridge_Bridge_nativeQueryDashboard(JNIEnv *env, jobject thiz, jstring request) {
+    scoped_string input = get_string(request);
+    scoped_string response = queryDashboard(input);
+    return new_string(response);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_github_kr328_clash_core_bridge_Bridge_nativeClearProxyFixed(JNIEnv *env, jobject thiz, jstring name) {
+    scoped_string group = get_string(name);
+    return (jboolean) clearProxyFixed(group);
+}
+
 JNIEXPORT void JNICALL
 Java_com_github_kr328_clash_core_bridge_Bridge_nativeHealthCheck(JNIEnv *env, jobject thiz,
                                                                  jobject completable,
                                                                  jstring name,
                                                                  jobject callback,
-                                                                 jstring proxy_name) {
+                                                                 jstring proxy_name, jstring settings) {
     TRACE_METHOD();
 
     jobject _completable = new_global(completable);
     scoped_string _name = get_string(name);
     scoped_string _proxy_name = proxy_name == NULL ? NULL : get_string(proxy_name);
 
-    healthCheck(_completable, _name, callback == NULL ? NULL : new_global(callback), _proxy_name);
+    scoped_string options = get_string(settings);
+    healthCheck(_completable, _name, callback == NULL ? NULL : new_global(callback), _proxy_name, options);
 }
 
 JNIEXPORT jstring JNICALL
@@ -228,13 +242,13 @@ Java_com_github_kr328_clash_core_bridge_Bridge_nativeHealthCheckAll(JNIEnv *env,
 
 JNIEXPORT jboolean JNICALL
 Java_com_github_kr328_clash_core_bridge_Bridge_nativePatchSelector(JNIEnv *env, jobject thiz,
-                                                                   jstring selector, jstring name) {
+                                                                   jstring selector, jstring name, jboolean disconnect) {
     TRACE_METHOD();
 
     scoped_string _selector = get_string(selector);
     scoped_string _name = get_string(name);
 
-    return (jboolean) patchSelector(_selector, _name);
+    return (jboolean) patchSelector(_selector, _name, disconnect);
 }
 
 JNIEXPORT void JNICALL

@@ -4,6 +4,7 @@ package main
 import "C"
 
 import (
+	"encoding/json"
 	"unsafe"
 
 	"cfa/native/app"
@@ -81,8 +82,27 @@ func queryNotificationProxy(refresh C.int) *C.char {
 	return marshalJson(tunnel.QueryNotificationProxy(refresh != 0))
 }
 
+//export queryDashboard
+func queryDashboard(request C.c_string) *C.char {
+	var q tunnel.DashboardQuery
+	if err := json.Unmarshal([]byte(C.GoString(request)), &q); err != nil {
+		return marshalJson(map[string]string{"error": err.Error()})
+	}
+	return marshalJson(tunnel.Dashboard(q))
+}
+
+//export clearProxyFixed
+func clearProxyFixed(name C.c_string) C.int {
+	if tunnel.ClearProxyFixed(C.GoString(name)) {
+		return 1
+	}
+	return 0
+}
+
 //export healthCheck
-func healthCheck(completable unsafe.Pointer, name C.c_string, callback unsafe.Pointer, target C.c_string) {
+func healthCheck(completable unsafe.Pointer, name C.c_string, callback unsafe.Pointer, target C.c_string, settings C.c_string) {
+	var options tunnel.TestSettings
+	_ = json.Unmarshal([]byte(C.GoString(settings)), &options)
 	var proxyName *string
 	if target != nil {
 		value := C.GoString(target)
@@ -97,9 +117,8 @@ func healthCheck(completable unsafe.Pointer, name C.c_string, callback unsafe.Po
 				return C.url_test_report(callback, marshalJson(delays)) != 0
 			}
 		}
-		tunnel.HealthCheck(name, report, proxyName)
-
-		C.complete(completable, nil)
+		err := tunnel.HealthCheck(name, report, proxyName, options)
+		C.complete(completable, marshalString(err))
 	}(C.GoString(name))
 }
 
@@ -109,11 +128,11 @@ func healthCheckAll() {
 }
 
 //export patchSelector
-func patchSelector(selector, name C.c_string) C.int {
+func patchSelector(selector, name C.c_string, disconnect C.int) C.int {
 	s := C.GoString(selector)
 	n := C.GoString(name)
 
-	if tunnel.PatchSelector(s, n) {
+	if tunnel.PatchSelector(s, n, disconnect != 0) {
 		return 1
 	}
 

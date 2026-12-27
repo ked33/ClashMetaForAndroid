@@ -14,9 +14,11 @@ interface IClashManager {
     fun queryConfiguration(): UiConfiguration
     fun queryProviders(): ProviderList
 
-    fun patchSelector(group: String, name: String): Boolean
+    fun queryDashboard(request: String): String
+    fun clearProxyFixed(group: String): Boolean
+    fun patchSelector(group: String, name: String, disconnect: Boolean = true): Boolean
 
-    suspend fun healthCheck(group: String, observer: IUrlTestObserver? = null, proxyName: String? = null)
+    suspend fun healthCheck(group: String, observer: IUrlTestObserver? = null, proxyName: String? = null, settings: String = "{}")
     suspend fun updateProvider(type: Provider.Type, name: String)
 
     fun queryOverride(slot: Clash.OverrideSlot): ConfigurationOverride

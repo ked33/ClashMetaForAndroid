@@ -126,10 +126,14 @@ object Clash {
     fun queryNotificationProxy(refresh: Boolean): NotificationProxy =
         Json.decodeFromString(NotificationProxy.serializer(), Bridge.nativeQueryNotificationProxy(refresh))
 
+    fun queryDashboard(request: String): String = Bridge.nativeQueryDashboard(request)
+    fun clearProxyFixed(group: String): Boolean = Bridge.nativeClearProxyFixed(group)
+
     fun healthCheck(
         name: String,
         report: ((List<ProxyDelay>) -> Boolean)? = null,
         proxyName: String? = null,
+        settings: String = "{}",
     ): CompletableDeferred<Unit> {
         return CompletableDeferred<Unit>().apply {
             val callback = report?.let { handler ->
@@ -137,7 +141,7 @@ object Clash {
                     isActive && handler(Json.decodeFromString(ListSerializer(ProxyDelay.serializer()), json))
                 }
             }
-            Bridge.nativeHealthCheck(this, name, callback, proxyName)
+            Bridge.nativeHealthCheck(this, name, callback, proxyName, settings)
         }
     }
 
@@ -145,8 +149,8 @@ object Clash {
         Bridge.nativeHealthCheckAll()
     }
 
-    fun patchSelector(selector: String, name: String): Boolean {
-        return Bridge.nativePatchSelector(selector, name)
+    fun patchSelector(selector: String, name: String, disconnect: Boolean = true): Boolean {
+        return Bridge.nativePatchSelector(selector, name, disconnect)
     }
 
     fun setSelectorUpdateListener(listener: ((String, String) -> Unit)?) {

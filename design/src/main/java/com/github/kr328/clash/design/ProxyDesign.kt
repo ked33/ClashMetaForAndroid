@@ -1,555 +1,741 @@
 package com.github.kr328.clash.design
 
 import android.content.Context
-import android.content.res.ColorStateList
-import android.graphics.Color
 import android.graphics.Rect
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
 import android.view.View
-import android.widget.TextView
-import android.widget.Toast
+import android.view.ViewGroup
+import android.widget.*
+import androidx.appcompat.app.AlertDialog
 import androidx.core.widget.addTextChangedListener
 import androidx.recyclerview.widget.GridLayoutManager
+import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.RecyclerView
-import androidx.viewpager2.widget.ViewPager2
-import com.github.kr328.clash.core.model.Proxy
-import com.github.kr328.clash.core.model.ProxyDelay
-import com.github.kr328.clash.core.model.TunnelState
-import com.github.kr328.clash.design.adapter.ProxyAdapter
-import com.github.kr328.clash.design.adapter.ProxyGroupAdapter
-import com.github.kr328.clash.design.adapter.ProxyPageAdapter
-import com.github.kr328.clash.design.component.ProxyMenu
-import com.github.kr328.clash.design.component.ProxyViewConfig
-import com.github.kr328.clash.design.databinding.DesignProxyBinding
-import com.github.kr328.clash.design.databinding.DialogProxyGroupsBinding
-import com.github.kr328.clash.design.dialog.AppBottomSheetDialog
-import com.github.kr328.clash.design.model.ProxyState
+import com.github.kr328.clash.core.model.*
+import com.github.kr328.clash.design.proxy.*
 import com.github.kr328.clash.design.store.UiStore
-import com.github.kr328.clash.design.util.applyFrom
-import com.github.kr328.clash.design.util.getPixels
-import com.github.kr328.clash.design.util.layoutInflater
-import com.github.kr328.clash.design.util.resolveThemedColor
-import com.github.kr328.clash.design.util.root
-import com.github.kr328.clash.design.view.MarqueeTextView
-import com.google.android.material.tabs.TabLayoutMediator
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import com.github.kr328.clash.design.util.setOnInsertsChangedListener
+import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 class ProxyDesign(
     context: Context,
-    overrideMode: TunnelState.Mode?,
-    private val groupNames: List<String>,
-    private val groupStates: List<ProxyState>,
-    private val uiStore: UiStore,
+    profile: String,
+    uiStore: UiStore,
+    private var mode: TunnelState.Mode?,
+    private var effective: TunnelState.Mode,
+    private val fetch: suspend (DashboardQuery) -> DashboardResult,
 ) : Design<ProxyDesign.Request>(context) {
     sealed class Request {
-        object ReloadAll : Request()
-        object ReLaunch : Request()
-
-        data class PatchMode(val mode: TunnelState.Mode?) : Request()
-        data class Reload(val index: Int, val generation: Int) : Request()
-        data class Select(val index: Int, val name: String) : Request()
-        data class UrlTest(val index: Int, val name: String? = null) : Request()
+        data class Mode(val mode: TunnelState.Mode?) : Request()
+        data class Select(val group: String, val name: String, val disconnect: Boolean) : Request()
+        data class Update(val names: List<String>) : Request()
+        data class Clear(val name: String) : Request()
+        data class TestNodes(val name: String?, val node: String?, val settings: TestSettings, val clear: Boolean) : Request()
     }
 
-    private val binding = DesignProxyBinding
-        .inflate(context.layoutInflater, context.root, false)
-
-    private var config = ProxyViewConfig(context, uiStore.proxyLine)
-
-    private val menu: ProxyMenu by lazy {
-        ProxyMenu(context, binding.menuView, overrideMode, uiStore, requests) {
-            config.proxyLine = uiStore.proxyLine
-        }
+    internal val prefs = DashboardPreferences(context, profile, uiStore)
+    internal val style = Palette(context)
+    private val gate = Semaphore(3)
+    private suspend fun query(q: DashboardQuery) = gate.withPermit { fetch(q) }
+    internal val pages = NodePages(this, ::query)
+    internal val icons = DashboardIcons(this, ::query, style.primary)
+    internal val groups = linkedMapOf<String, GroupSummary>()
+    internal val providers = linkedMapOf<String, GroupSummary>()
+    internal val running = mutableSetOf<Test>()
+    internal val updating = mutableSetOf<String>()
+    internal val local = mutableMapOf<String, String>()
+    private val delays = mutableMapOf<Source?, MutableMap<String,Int>>()
+    private var names = emptyList<String>()
+    private var providerNames = emptyList<String>()
+    private var provider = false
+    private val current get() = if (provider) providers else groups
+    private val nodeMode get() = if (provider) prefs.providerSearch else prefs.nodeSearch
+    internal var nodeKeyword = ""
+        private set
+    private var searchResults: Set<String>? = null
+    private var searchJob: Job? = null
+    private var refreshJob: Job? = null
+    private var sampling: Job? = null
+    private var active = false
+    private var loaded = false
+    private var restoring = true
+    internal var dragging = false
+        private set
+    internal var manageHidden = false
+    private var twoColumns = false
+    private val dialogs = DashboardDialogs(this)
+    override val root = FrameLayout(context)
+    private val body = context.column()
+    private val bar = context.column()
+    private val tabs = context.row()
+    private val tools = context.row()
+    private val folderStrip = HorizontalScrollView(context).apply { isHorizontalScrollBarEnabled = false }
+    private val folders = context.row()
+    private val folderLine = context.row()
+    private val dragLine = context.row()
+    private val search = style.field(R.string.dash_search_group)
+    private val modeButton = style.button("") { showModes() }
+    private val searchType = style.button("") { toggleSearch() }
+    private val expand = style.action(R.drawable.ic_baseline_expand_more,R.string.dash_expand) { expandAll() }
+    private val globalTest = style.action(R.drawable.ic_baseline_flash_on,R.string.dash_test_all) { test(Test(null)) }
+    private val drag = style.button("⇅") { toggleDrag() }
+    private val empty = style.label(15,style.muted).apply { gravity = Gravity.CENTER }
+    private val loading = style.label(15, style.muted).apply {
+        setText(R.string.dash_loading)
+        gravity = Gravity.CENTER
+        visible(false)
     }
-
-    private val adapter: ProxyPageAdapter
-        get() = binding.pagesView.adapter!! as ProxyPageAdapter
-
-    private val useTabs = groupNames.size in 2..MAX_INLINE_GROUPS
-    private val useGroupNavigator = groupNames.isNotEmpty() && !useTabs
-    private val navigationHeight = when {
-        useTabs -> context.getPixels(R.dimen.tab_layout_height)
-        useGroupNavigator -> context.getPixels(R.dimen.proxy_group_navigator_height)
-        else -> 0
-    }
-
-    private var groupPickerDialog: AppBottomSheetDialog? = null
-    private var groupPickerAdapter: ProxyGroupAdapter? = null
-    private var groupPickerBinding: DialogProxyGroupsBinding? = null
-    private val groupColumnSpacing by lazy {
-        GroupColumnSpacing(context.getPixels(R.dimen.proxy_group_grid_gap))
-    }
-    private var horizontalScrolling = false
-    private val verticalBottomScrolled: Boolean
-        get() = adapter.states[binding.pagesView.currentItem].bottom
-    private val urlTesting: Boolean
-        get() = adapter.states[binding.pagesView.currentItem].urlTesting
-
-    override val root: View = binding.root
-
-    fun updateDelays(position: Int, results: List<ProxyDelay>, redraw: Boolean) {
-        adapter.updateDelays(position, results, redraw)
-    }
-
-    fun prepareGroupReload(position: Int) = adapter.prepareGroupReload(position)
-
-    suspend fun updateGroup(
-        position: Int,
-        proxies: List<Proxy>,
-        selectable: Boolean,
-        parent: ProxyState,
-        links: Map<String, ProxyState>
-    ) {
-        adapter.updateAdapter(position, proxies, selectable, parent, links)
-
-        withContext(Dispatchers.Main) {
-            updateGroupPicker(position)
-
-            if (position == binding.pagesView.currentItem) {
-                updateGroupNavigation()
-            }
-
-            updateUrlTestButtonStatus()
-        }
-    }
-
-    suspend fun requestRedrawVisible() {
-        withContext(Dispatchers.Main) {
-            adapter.requestRedrawVisible()
-            updateGroupPicker(binding.pagesView.currentItem)
-            updateGroupNavigation()
-        }
-    }
-
-    suspend fun showModeSwitchTips() {
-        withContext(Dispatchers.Main) {
-            Toast.makeText(context, R.string.mode_switch_tips, Toast.LENGTH_LONG).show()
-        }
-    }
+    private val list = context.recycler()
+    private val layout = GridLayoutManager(context,2)
+    private val cards = GroupList()
+    private var panel: GroupCard? = null
+    private var overlayView: View? = null
+    private var chainRoot: String? = null
+    private var chainLinks: LinearLayout? = null
 
     init {
-        binding.self = this
-
-        binding.activityBarLayout.applyFrom(context)
-
-        binding.menuView.setOnClickListener {
-            menu.show()
+        root.setOnInsertsChangedListener(false) { insets ->
+            root.setPaddingRelative(insets.start,insets.top,insets.end,insets.bottom)
         }
-        binding.root.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-            override fun onViewAttachedToWindow(view: View) = Unit
-
-            override fun onViewDetachedFromWindow(view: View) {
-                groupPickerDialog?.dismiss()
+        root.addView(body, MATCH, MATCH)
+        root.addView(loading, MATCH, MATCH)
+        body.addView(bar,MATCH,WRAP)
+        bar.setBackgroundColor(style.surface)
+        bar.pad(8)
+        bar.elevation = context.dp(2).toFloat()
+        bar.addView(tabs)
+        bar.addView(tools)
+        tabs.pad(0,3)
+        tools.addView(modeButton)
+        tools.addView(searchType)
+        tools.addView(search,stretch())
+        tools.addView(style.action(R.drawable.ic_baseline_settings,R.string.dash_settings) { dialogs.settings() })
+        tools.addView(expand)
+        tools.addView(globalTest)
+        tools.addView(drag,context.dp(36),context.dp(36))
+        drag.contentDescription = context.getString(R.string.dash_drag)
+        drag.textSize = 20f
+        drag.pad(0)
+        searchType.pad(6,3)
+        searchType.textSize = 17f
+        search.maxLines = 1
+        search.setOnFocusChangeListener { _, focused ->
+            val narrow = body.width < context.dp(410)
+            if (narrow) {
+                modeButton.visible(!focused)
+                globalTest.visible(!focused)
+                drag.visible(!focused && !provider)
+            }
+        }
+        search.addTextChangedListener { scheduleSearch() }
+        search.setOnEditorActionListener { v, _, _ ->
+            (context.getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
+                .hideSoftInputFromWindow(v.windowToken,0)
+            v.clearFocus()
+            true
+        }
+        folderStrip.addView(folders)
+        folderLine.addView(folderStrip,stretch())
+        folderLine.addView(style.action(R.drawable.ic_baseline_settings,R.string.dash_folders) { dialogs.folders() })
+        folderLine.pad(12,4)
+        body.addView(folderLine)
+        dragLine.addView(style.label(12).apply { text = context.getString(R.string.dash_drag_hint) }, stretch())
+        dragLine.addView(style.button(context.getString(R.string.dash_drag_reset)) {
+            prefs.order = emptyList()
+            prefs.save()
+            applyFilter()
+        })
+        dragLine.addView(style.button(context.getString(R.string.dash_done)) { toggleDrag() })
+        dragLine.pad(12,4)
+        body.addView(dragLine)
+        list.layoutManager = layout
+        layout.isItemPrefetchEnabled = false
+        list.setItemViewCacheSize(0)
+        list.adapter = cards
+        list.pad(6)
+        list.clipToPadding = false
+        list.addItemDecoration(object : RecyclerView.ItemDecoration() {
+            override fun getItemOffsets(out: Rect, view: View, parent: RecyclerView, state: RecyclerView.State) {
+                val gap = context.dp(6)
+                out.set(gap,gap,gap,gap)
             }
         })
+        ItemTouchHelper(DragCallback()).attachToRecyclerView(list)
+        body.addView(FrameLayout(context).apply {
+            addView(list,MATCH,MATCH)
+            addView(empty,MATCH,MATCH)
+        },LinearLayout.LayoutParams(MATCH,0,1f))
+        controls()
+        applyFilter()
+        root.isFocusableInTouchMode = true
+        root.requestFocus()
+    }
 
-        if (groupNames.isEmpty()) {
-            binding.emptyView.visibility = View.VISIBLE
-
-            binding.urlTestView.visibility = View.GONE
-            binding.tabLayoutView.visibility = View.GONE
-            binding.groupNavigatorView.visibility = View.GONE
-            binding.elevationView.visibility = View.GONE
-            binding.pagesView.visibility = View.GONE
-            binding.urlTestFloatView.visibility = View.GONE
-        } else {
-            binding.urlTestFloatView.supportImageTintList = ColorStateList.valueOf(
-                context.resolveThemedColor(com.google.android.material.R.attr.colorOnPrimary)
-            )
-            binding.tabLayoutView.visibility = if (useTabs) View.VISIBLE else View.GONE
-            binding.groupNavigatorView.visibility =
-                if (useGroupNavigator) View.VISIBLE else View.GONE
-
-            binding.pagesView.apply {
-                adapter = ProxyPageAdapter(
-                    surface,
-                    config,
-                    navigationHeight,
-                    List(groupNames.size) { index ->
-                        ProxyAdapter(
-                            config,
-                            clicked = { name -> requests.trySend(Request.Select(index, name)) },
-                            delayClicked = { name -> requestNodeTesting(index, name) },
-                        )
+    private fun controls() {
+        tabs.removeAllViews()
+        tabs.addView(style.action(R.drawable.ic_baseline_arrow_back,R.string.dash_back) {
+            if (!back()) (context as android.app.Activity).finish()
+        })
+        if (providerNames.isNotEmpty()) {
+            fun tab(label: Int, count: Int, target: Boolean) {
+                val button = style.button(context.getString(label) + "  " + count) {
+                    if (provider != target) {
+                        saveAnchor()
+                        provider = target
+                        dragging = false
+                        restoring = true
+                        controls()
+                        scheduleSearch()
                     }
-                ) {
-                    if (it == currentItem)
-                        updateUrlTestButtonStatus()
                 }
+                style.active(button, provider == target)
+                tabs.addView(button,stretch())
+            }
+            tab(R.string.dash_groups, names.count { it != "GLOBAL" }, false)
+            tab(R.string.dash_providers,providerNames.size,true)
+            if (provider) tabs.addView(style.action(R.drawable.ic_baseline_sync,R.string.dash_update_all) {
+                update(providers.values.filter { it.type != "Inline" }.map { it.name })
+            })
+        } else tabs.addView(style.label(17).apply { text = context.getString(R.string.dash_groups); pad(8,0) },stretch())
+        tabs.addView(style.action(R.drawable.ic_baseline_close,R.string.dash_close) {
+            search.text.clear()
+            search.clearFocus()
+        }.apply { visible(search.text.isNotEmpty()) })
+        modeButton.text = context.getString(modeLabel(mode ?: effective))
+        searchType.text = if (nodeMode) "◎" else "▦"
+        val hint = if (nodeMode) R.string.dash_search_node else if (provider) R.string.dash_search_provider else R.string.dash_search_group
+        search.setHint(hint)
+        searchType.contentDescription = context.getString(hint)
+        drag.visible(!provider)
+        style.active(drag,dragging)
+        dragLine.visible(dragging)
+        globalTest.alpha = if (Test(null) in running) .4f else 1f
+        globalTest.isEnabled = running.isEmpty()
+        globalTest.contentDescription = context.getString(if (Test(null) in running) R.string.dash_testing else R.string.dash_test_all)
+    }
 
-                registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
-                    override fun onPageScrollStateChanged(state: Int) {
-                        horizontalScrolling = state != ViewPager2.SCROLL_STATE_IDLE
+    private fun modeLabel(value: TunnelState.Mode?) = when(value) {
+        TunnelState.Mode.Rule -> R.string.dash_rule
+        TunnelState.Mode.Direct -> R.string.dash_direct
+        TunnelState.Mode.Global -> R.string.dash_global
+        else -> R.string.dash_inherit
+    }
+    private fun showModes() {
+        val choices = listOf(null,TunnelState.Mode.Direct,TunnelState.Mode.Rule,TunnelState.Mode.Global)
+        AlertDialog.Builder(context).setTitle(R.string.dash_mode)
+            .setSingleChoiceItems(choices.map { context.getString(modeLabel(it)) }.toTypedArray(), choices.indexOf(mode)) { dialog,index ->
+                dialog.dismiss()
+                if (mode != choices[index]) requests.trySend(Request.Mode(choices[index]))
+            }.instant()
+    }
+    fun modeChanged(value: TunnelState.Mode?, actual: TunnelState.Mode) {
+        mode = value
+        effective = actual
+        controls()
+        if (loaded && active) applyFilter()
+    }
 
-                        updateMarqueePage()
-                        updateUrlTestButtonStatus()
+    private fun toggleSearch() {
+        if (provider) prefs.providerSearch = !prefs.providerSearch else prefs.nodeSearch = !prefs.nodeSearch
+        prefs.save()
+        controls()
+        scheduleSearch()
+    }
+    private fun scheduleSearch() {
+        searchJob?.cancel()
+        val text = search.text.toString().trim()
+        tabs.getChildAt(tabs.childCount - 1)?.visible(text.isNotEmpty())
+        search.error = null
+        if (text.isBlank()) {
+            searchResults = null
+            nodeKeyword = ""
+            applyFilter()
+            return
+        }
+        val catalogue = current.keys.toList()
+        val inNodes = nodeMode
+        val isProvider = provider
+        searchJob = launch(Dispatchers.Main) {
+            delay(150)
+            try {
+                searchResults = if (inNodes) {
+                    val matches = mutableSetOf<String>()
+                    for (part in catalogue.chunked(24)) {
+                        val response = query(DashboardQuery("matches", names=part, provider=isProvider, search=text))
+                        require(response.error.isEmpty())
+                        matches.addAll(response.groups)
                     }
+                    matches
+                } else withContext(Dispatchers.Default) {
+                    val patterns = text.split(Regex("\\s+")).map { Regex(it, RegexOption.IGNORE_CASE) }
+                    catalogue.filterTo(mutableSetOf()) { name -> patterns.all { it.containsMatchIn(name) } }
+                }
+                nodeKeyword = if (inNodes) text else ""
+                applyFilter()
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: IllegalArgumentException) {
+                search.error = context.getString(R.string.dash_bad_regex)
+            } catch (_: Exception) {
+                failed()
+            }
+        }
+    }
 
-                    override fun onPageSelected(position: Int) {
-                        uiStore.proxyLastGroup = groupNames[position]
-                        groupPickerAdapter?.select(position)
-                        updateGroupNavigation()
-                        updateMarqueePage()
-                        updateUrlTestButtonStatus()
+    private fun updateFolders(): Set<String>? {
+        val enabled = !provider && prefs.foldersEnabled(names.count { it != "GLOBAL" })
+        folderLine.visible(enabled)
+        if (!enabled) return null
+        folders.removeAllViews()
+        val remaining = groups.keys.filter { it != "GLOBAL" }.toMutableSet()
+        var subset: Set<String>? = null
+        fun entry(id: String, title: String, count: Int) {
+            val button = style.button("$title  $count") {
+                prefs.folder = id
+                prefs.save()
+                applyFilter()
+            }
+            style.active(button,prefs.folder == id)
+            folders.addView(button,LinearLayout.LayoutParams(WRAP,WRAP).apply { marginEnd = context.dp(4) })
+        }
+        entry("",context.getString(R.string.dash_all),remaining.size)
+        for (folder in prefs.folders) {
+            val matches = groups.values.filter { it.name != "GLOBAL" && folder.matches(it) }.mapTo(mutableSetOf()) { it.name }
+            remaining.removeAll(matches)
+            if (prefs.folder == folder.id) subset = matches
+            entry(folder.id,folder.title,matches.size)
+        }
+        if (remaining.isNotEmpty()) entry("*",context.getString(R.string.dash_uncategorized),remaining.size)
+        if (prefs.folder == "*" && remaining.isNotEmpty()) subset = remaining
+        if (loaded && prefs.folder.isNotEmpty() && subset == null) {
+            prefs.folder = ""
+            prefs.save()
+            return updateFolders()
+        }
+        return subset
+    }
+
+    internal fun applyFilter() {
+        val subset = updateFolders()
+        val searchSet = searchResults
+        val chain = if (!provider && prefs.globalMode && effective == TunnelState.Mode.Global) chain("GLOBAL") else null
+        val ordered = if (provider) providerNames else orderedGroups(chain ?: names,prefs.order)
+        val rows = ordered.mapNotNull { name ->
+            val row = current[name] ?: return@mapNotNull null
+            if (searchSet != null && name !in searchSet) return@mapNotNull null
+            if (!provider) {
+                if (subset != null && name !in subset) return@mapNotNull null
+                if (prefs.selectable && !row.selectable) return@mapNotNull null
+                if (prefs.globalMode && name == "GLOBAL" && chain == null) return@mapNotNull null
+                if (chain == null && !manageHidden && searchSet == null && prefs.hidden(row)) return@mapNotNull null
+            }
+            Source(name,provider)
+        }
+        twoColumns = prefs.dual && !provider && rows.size > 1
+        val spans = if (twoColumns) 2 else 1
+        if (layout.spanCount != spans) layout.spanCount = spans
+        expand.visible(!twoColumns && !dragging)
+        updateExpand(rows)
+        dragLine.visible(dragging)
+        cards.submit(rows)
+        empty.visible(rows.isEmpty())
+        empty.text = context.getString(if (loaded) R.string.dash_none else R.string.dash_loading)
+        if (restoring && loaded) {
+            val (name,y) = prefs.anchor(provider)
+            layout.scrollToPositionWithOffset(rows.indexOfFirst { it.name == name }.coerceAtLeast(0),y)
+            restoring = false
+        }
+        updateSampling()
+    }
+
+    private fun refresh() {
+        if (!active) return
+        refreshJob?.cancel()
+        searchJob?.cancel()
+        refreshJob = launch(Dispatchers.Main) {
+            try {
+                val catalog = query(DashboardQuery("catalogue"))
+                names = catalog.groups
+                providerNames = catalog.providers
+                if (providerNames.isEmpty()) provider = false
+                val prioritised = if (provider) listOf(true,false) else listOf(false,true)
+                for (p in prioritised) {
+                    val all = if (p) providerNames else names
+                    val dest = if (p) providers else groups
+                    val anchor = prefs.anchor(p).first
+                    val sorted = if (p) all else orderedGroups(all,prefs.order)
+                    val first = sorted.drop(sorted.indexOf(anchor).coerceAtLeast(0)).take(20)
+                    val pending = (first + sorted).distinct()
+                    val fresh = linkedMapOf<String,GroupSummary>()
+                    for ((i,part) in pending.chunked(20).withIndex()) {
+                        val result = query(DashboardQuery("summary",names=part,provider=p,hide=prefs.hide))
+                        for (item in result.rows) fresh[item.name] = item
+                        if (p == provider && !loaded && i == 0 && pending.size > part.size) {
+                            dest.putAll(fresh)
+                            controls()
+                            applyFilter()
+                        }
                     }
-                })
+                    dest.clear()
+                    dest.putAll(fresh)
+                }
+                if (loaded) pages.invalidate()
+                loaded = true
+                controls()
+                scheduleSearch()
+                syncPanel()
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                failed()
+                empty.text = context.getString(R.string.dash_failed)
+                empty.setOnClickListener { refresh() }
             }
+        }
+    }
 
-            if (useTabs) {
-                TabLayoutMediator(binding.tabLayoutView, binding.pagesView) { tab, index ->
-                    tab.text = groupNames[index]
-                    tab.customView = (context.layoutInflater.inflate(
-                        R.layout.component_proxy_tab, binding.tabLayoutView, false
-                    ) as MarqueeTextView).apply {
-                        text = groupNames[index]
-                        binding.tabLayoutView.tabTextColors?.let { setTextColor(it) }
+    private fun saveAnchor() {
+        val pos = layout.findFirstVisibleItemPosition()
+        if (pos >= 0 && search.text.isEmpty()) cards.rows.getOrNull(pos)?.let {
+            prefs.anchor(provider,it.name,(layout.findViewByPosition(pos)?.top ?: 0)-list.paddingTop-context.dp(6))
+        }
+    }
+    private fun expandAll() {
+        val ids = cards.rows.map { it.id }
+        if (ids.any { it in prefs.expanded }) prefs.expanded.removeAll(ids.toSet()) else prefs.expanded.addAll(ids)
+        prefs.save()
+        updateExpand(cards.rows)
+        cards.notifyItemRangeChanged(0,cards.itemCount,true)
+    }
+    private fun updateExpand(rows: List<Source>) {
+        val collapsible = rows.any { it.id in prefs.expanded }
+        expand.rotation = if (collapsible) 180f else 0f
+        expand.contentDescription = context.getString(if (collapsible) R.string.dash_collapse else R.string.dash_expand)
+    }
+    private fun toggleDrag() {
+        dragging = !dragging
+        controls()
+        applyFilter()
+    }
+    internal fun toggle(key: Source, anchor: View) {
+        if (dragging) return
+        if (twoColumns) showPanel(key, anchor)
+        else {
+            if (!prefs.expanded.add(key.id)) prefs.expanded.remove(key.id)
+            prefs.save()
+            updateExpand(cards.rows)
+            cards.changed(key)
+        }
+    }
+    internal fun chain(start: String) = proxyChain(start) { groups[it]?.now }
+
+    internal fun openChain(name: String, anchor: View) {
+        if (dragging) return
+        val target = groups[name]?.now?.takeIf { it in groups } ?: name
+        showPanel(Source(target), anchor, name)
+    }
+
+    private fun showPanel(key: Source, anchor: View, chainName: String? = null) {
+        val row = groups[key.name] ?: return
+        val rect = Rect()
+        anchor.getGlobalVisibleRect(rect)
+        val origin = IntArray(2)
+        root.getLocationOnScreen(origin)
+        closePanel()
+        chainRoot = chainName
+        val height = root.height - root.paddingTop - root.paddingBottom
+        val y = rect.top - origin[1] - root.paddingTop
+        val many = row.count > 4
+        val above = y + rect.height()/2 > height * if (many) .7f else .5f
+        val distance = if (above) height - y - rect.height() else y
+        val offset = when {
+            chainName != null -> (height*.15f).toInt()
+            distance < height*.15 || many && distance > height*.3 -> (height*.2).toInt()
+            else -> distance
+        }.coerceIn(0, (height - context.dp(170)).coerceAtLeast(0))
+        val mask = FrameLayout(context).apply {
+            setBackgroundColor(0x66000000)
+            setOnClickListener { closePanel() }
+        }
+        val container = context.column().apply {
+            background = style.shape(style.surface)
+            isClickable = true
+        }
+        if (chainName != null) {
+            val links = context.row()
+            links.contentDescription = context.getString(R.string.dash_chain)
+            links.pad(8)
+            chainLinks = links
+            bindLinks(key)
+            container.addView(HorizontalScrollView(context).apply {
+                isHorizontalScrollBarEnabled = false
+                addView(links)
+            },MATCH,WRAP)
+        }
+        val card = GroupCard(this,true)
+        panel = card
+        container.addView(card.root, LinearLayout.LayoutParams(MATCH,WRAP,1f))
+        card.bind(key,row,false,true)
+        val margin = context.dp(12)
+        mask.addView(container,FrameLayout.LayoutParams(MATCH,WRAP,if (above) Gravity.BOTTOM else Gravity.TOP).apply {
+            setMargins(margin,if (above) margin else offset,margin,if (above) offset else margin)
+        })
+        overlayView = mask
+        body.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        list.stopScroll()
+        root.addView(mask,MATCH,MATCH)
+        updateSampling()
+    }
+
+    internal fun closePanel() {
+        panel?.release()
+        overlayView?.let { root.removeView(it) }
+        overlayView = null
+        panel = null
+        chainRoot = null
+        chainLinks = null
+        body.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        updateSampling()
+    }
+    private fun bindLinks(key: Source) {
+        val links = chainLinks ?: return
+        val start = chainRoot ?: return
+        links.removeAllViews()
+        chain(start).forEachIndexed { index, name ->
+            if (index > 0) links.addView(style.label(13).apply { text = " › " })
+            val button = style.button(name) {
+                if (name in groups) showPanel(Source(name), root, start)
+            }
+            style.active(button, name == key.name)
+            links.addView(button)
+        }
+    }
+    private fun syncPanel() {
+        val card = panel ?: return
+        val data = groups[card.source.name] ?: return closePanel()
+        bindLinks(card.source)
+        card.bind(card.source,data,false,true)
+    }
+    fun back(): Boolean {
+        when {
+            panel != null -> closePanel()
+            dragging -> toggleDrag()
+            search.text.isNotEmpty() -> search.text.clear()
+            else -> return false
+        }
+        return true
+    }
+
+    internal fun latest(source: Source, name: String) = delays[source]?.get(name) ?: delays[null]?.get(name)
+    internal fun select(source: Source, name: String) {
+        requests.trySend(Request.Select(source.name,name,prefs.disconnect))
+    }
+    internal fun clearFixed(source: Source) { requests.trySend(Request.Clear(source.name)) }
+    internal fun test(test: Test) {
+        val source = test.source
+        if (running.any { it.source == null || source == null || it.source == source &&
+                (it.node == null || test.node == null || it.node == test.node) }) return
+        val automatic = source != null && !source.provider && test.node == null && groups[source.name]?.automatic == true
+        if (source != null && automatic && groups[source.name]?.fixed == true) message(R.string.dash_auto_reset)
+        running.add(test)
+        val settings = TestSettings(source?.provider == true,source == null,prefs.url,prefs.timeout)
+        requests.trySend(Request.TestNodes(source?.name,test.node,settings,automatic))
+        redraw()
+    }
+
+    private fun Request.TestNodes.target() = Test(name?.let { Source(it,settings.provider) },node)
+
+    fun results(request: Request.TestNodes, batch: List<ProxyDelay>) {
+        if (!active) return
+        val target = request.target().source
+        val map = delays.getOrPut(target) { mutableMapOf() }
+        for (result in batch) map[result.name] = result.delay
+        pages.redraw()
+        visibleCards().forEach { it.drawLatency() }
+    }
+    fun finishTest(request: Request.TestNodes, success: Boolean) {
+        val test = request.target()
+        running.remove(test)
+        if (running.none { it.source == test.source }) delays.remove(test.source)
+        if (active) {
+            if (success && test.node == null) message(R.string.dash_tested)
+            redraw()
+            if (test.source == null) refresh()
+            else refreshOne(test.source, if (prefs.sort.endsWith("delay")) test.node.orEmpty() else "")
+        }
+    }
+    internal fun update(names: List<String>) {
+        val pending = names.filter { updating.add(it) }
+        if (pending.isEmpty()) return
+        requests.trySend(Request.Update(pending))
+        redraw()
+    }
+    fun updated(names: List<String>) {
+        updating.removeAll(names.toSet())
+        if (active) refresh()
+    }
+
+    fun changed(name: String) = refreshOne(Source(name))
+    private val revisions = mutableMapOf<Source,Long>()
+    private fun refreshOne(key: Source, focus: String = "") {
+        if (!active) return
+        // A partial snapshot must not overwrite a selection made during the first load.
+        if (refreshJob?.isActive == true) {
+            refresh()
+            return
+        }
+        val revision = (revisions[key] ?: 0) + 1
+        revisions[key] = revision
+        launch(Dispatchers.Main) {
+            try {
+                val targets = if (key.provider) listOf(key.name) else groups.keys.filter { key.name in chain(it) }
+                for (part in targets.chunked(20)) {
+                    val fresh = query(DashboardQuery("summary",names=part,provider=key.provider,hide=prefs.hide))
+                    if (revisions[key] != revision || !active) return@launch
+                    for (data in fresh.rows) {
+                        (if (key.provider) providers else groups)[data.name] = data
+                        cards.changed(Source(data.name,key.provider))
                     }
-                }.attach()
-            }
-
-            if (useGroupNavigator) {
-                configureGroupNavigator()
-            }
-
-            val initialPosition = groupNames.indexOf(uiStore.proxyLastGroup)
-
-            binding.pagesView.post {
-                if (initialPosition > 0)
-                    binding.pagesView.setCurrentItem(initialPosition, false)
-                updateMarqueePage()
+                }
+                if (prefs.globalMode && effective == TunnelState.Mode.Global) applyFilter()
+                syncPanel()
+                pages.invalidate(focus,key.name)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                failed()
             }
         }
     }
+    internal fun settingsChanged() {
+        prefs.save()
+        controls()
+        applyFilter()
+        refresh()
+    }
+    fun failed() { if (active) message(R.string.dash_failed) }
+    private fun message(id: Int) { Toast.makeText(context,id,Toast.LENGTH_SHORT).show() }
+    private fun redraw() {
+        controls()
+        cards.notifyItemRangeChanged(0,cards.itemCount,true)
+        pages.redraw()
+        panel?.drawLatency()
+    }
+    private fun visibleCards(): List<GroupCard> {
+        panel?.let { return listOf(it) }
+        return List(list.childCount) { (list.getChildViewHolder(list.getChildAt(it)) as CardHolder).card }
+    }
+    private fun updateSampling() {
+        if (active && (panel != null || !provider && !twoColumns && cards.itemCount > 0)) {
+            if (sampling?.isActive == true) return
+            sampling = launch(Dispatchers.Main) {
+                try {
+                    while (isActive) {
+                        val targets = visibleCards().map { it.source.name }
+                        if (targets.isNotEmpty()) {
+                            val speeds = query(DashboardQuery("speeds",names=targets)).speeds
+                            visibleCards().forEach { it.showSpeed(speeds[it.source.name] ?: 0L) }
+                        }
+                        delay(1000)
+                    }
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (_: Exception) {
+                    // ActivityStart resynchronizes the service.
+                }
+            }
+        } else if (sampling != null) {
+            sampling?.cancel()
+            sampling = null
+            launch(Dispatchers.IO) { runCatching { query(DashboardQuery("speeds")) } }
+        }
+    }
+    fun started() {
+        active = true
+        pages.active = true
+        loading.visible(false)
+        body.visible(true)
+        refresh()
+        updateSampling()
+    }
+    fun loading() {
+        stopped()
+        closePanel()
+        icons.stop(clear = true)
+        cards.submit(emptyList())
+        groups.clear()
+        providers.clear()
+        pages.invalidate()
+        loaded = false
+        running.clear()
+        updating.clear()
+        revisions.clear()
+        restoring = true
+        dragging = false
+        body.visible(false)
+        loading.visible(true)
+    }
+    fun stopped() {
+        if (!active) return
+        active = false
+        saveAnchor()
+        searchJob?.cancel()
+        refreshJob?.cancel()
+        pages.active = false
+        revisions.clear()
+        icons.stop()
+        visibleCards().forEach { it.pause() }
+        delays.clear()
+        updateSampling()
+    }
 
-    private fun updateMarqueePage() {
-        if (groupNames.isEmpty()) return
-        val allowed = !horizontalScrolling && groupPickerDialog?.isShowing != true
-        adapter.setMarqueePage(if (allowed) binding.pagesView.currentItem else -1)
-        binding.currentGroupView.marqueeEnabled = allowed
-        binding.currentGroupSelectionView.marqueeEnabled = allowed
-        if (useTabs) {
-            for (index in groupNames.indices) {
-                (binding.tabLayoutView.getTabAt(index)?.customView as? MarqueeTextView)?.marqueeEnabled =
-                    allowed && index == binding.pagesView.currentItem
+    private class CardHolder(val card: GroupCard) : RecyclerView.ViewHolder(card.root)
+    private inner class GroupList : RecyclerView.Adapter<CardHolder>() {
+        var rows = mutableListOf<Source>()
+        private val ids = mutableMapOf<Source,Long>()
+        init { setHasStableIds(true) }
+        override fun getItemId(position: Int) = ids.getOrPut(rows[position]) { ids.size.toLong() }
+        fun submit(next: List<Source>) {
+            if (next == rows) notifyItemRangeChanged(0,itemCount,true)
+            else {
+                rows = next.toMutableList()
+                notifyDataSetChanged()
             }
         }
+        fun changed(key: Source) {
+            val index = rows.indexOf(key)
+            if (index >= 0) notifyItemChanged(index,true)
+        }
+        override fun getItemCount() = rows.size
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) =
+            CardHolder(GroupCard(this@ProxyDesign)).also { it.itemView.layoutParams = RecyclerView.LayoutParams(MATCH,WRAP) }
+        override fun onBindViewHolder(holder: CardHolder, position: Int) {
+            val key = rows[position]
+            val data = (if (key.provider) providers else groups)[key.name] ?: return
+            holder.card.bind(key,data,twoColumns,!twoColumns && !dragging && key.id in prefs.expanded)
+        }
+        override fun onViewRecycled(holder: CardHolder) { holder.card.release() }
     }
-
-    fun requestUrlTesting() {
-        if (groupNames.isEmpty() || urlTesting) return
-
-        val position = binding.pagesView.currentItem
-        if (adapter.hasNodeTests(position)) return
-        adapter.beginUrlTest(position)
-        adapter.states[position].urlTesting = true
-        updateUrlTestButtonStatus()
-
-        if (requests.trySend(Request.UrlTest(position)).isFailure) {
-            finishUrlTesting(position)
+    private inner class DragCallback : ItemTouchHelper.SimpleCallback(
+        ItemTouchHelper.UP or ItemTouchHelper.DOWN or ItemTouchHelper.LEFT or ItemTouchHelper.RIGHT,0) {
+        override fun isLongPressDragEnabled() = dragging
+        override fun onSwiped(holder: RecyclerView.ViewHolder, direction: Int) = Unit
+        override fun getAnimationDuration(rv: RecyclerView, type: Int, dx: Float, dy: Float) = 0L
+        override fun onMove(rv: RecyclerView, src: RecyclerView.ViewHolder, dst: RecyclerView.ViewHolder): Boolean {
+            val from = src.bindingAdapterPosition
+            val to = dst.bindingAdapterPosition
+            if (!dragging || from !in cards.rows.indices || to !in cards.rows.indices) return false
+            cards.rows.add(to,cards.rows.removeAt(from))
+            cards.notifyItemMoved(from,to)
+            return true
         }
-    }
-
-    fun finishUrlTesting(position: Int) {
-        adapter.finishUrlTest(position)
-        adapter.states[position].urlTesting = false
-        if (position == binding.pagesView.currentItem) {
-            updateUrlTestButtonStatus()
+        override fun clearView(rv: RecyclerView, holder: RecyclerView.ViewHolder) {
+            super.clearView(rv,holder)
+            if (!dragging) return
+            prefs.order = reorderSubset(orderedGroups(names,prefs.order),cards.rows.map { it.name })
+            prefs.save()
         }
-    }
-
-    private fun requestNodeTesting(position: Int, name: String) {
-        if (adapter.states[position].urlTesting || !adapter.beginNodeTest(position, name)) return
-        updateUrlTestButtonStatus()
-        if (requests.trySend(Request.UrlTest(position, name)).isFailure) {
-            finishNodeTesting(position, name)
-        }
-    }
-
-    fun finishNodeTesting(position: Int, name: String) {
-        adapter.finishNodeTest(position, name)
-        updateUrlTestButtonStatus()
-    }
-
-    private fun configureGroupNavigator() {
-        val selectable = groupNames.size > 1
-
-        binding.previousGroupView.visibility = if (selectable) View.VISIBLE else View.GONE
-        binding.nextGroupView.visibility = if (selectable) View.VISIBLE else View.GONE
-        binding.groupPositionView.visibility = if (selectable) View.VISIBLE else View.GONE
-        binding.expandGroupsView.visibility = if (selectable) View.VISIBLE else View.GONE
-        binding.groupSelectorView.isClickable = selectable
-        binding.groupSelectorView.isFocusable = selectable
-
-        binding.previousGroupView.setOnClickListener {
-            switchGroup(-1)
-        }
-        binding.nextGroupView.setOnClickListener {
-            switchGroup(1)
-        }
-        binding.groupSelectorView.setOnClickListener {
-            showGroupSelector()
-        }
-
-        updateGroupNavigation()
-    }
-
-    private fun switchGroup(offset: Int) {
-        val current = binding.pagesView.currentItem
-        val target = (current + offset).coerceIn(groupNames.indices)
-
-        if (target != current) {
-            binding.pagesView.setCurrentItem(target, true)
-        }
-    }
-
-    private fun showGroupSelector() {
-        if (groupNames.size <= 1 || groupPickerDialog?.isShowing == true) return
-
-        val dialog = AppBottomSheetDialog(context)
-        val dialogBinding = DialogProxyGroupsBinding.inflate(context.layoutInflater)
-        val columns = normalizedGroupColumns()
-        val pickerAdapter = ProxyGroupAdapter(
-            context,
-            groupNames,
-            groupStates,
-            binding.pagesView.currentItem,
-        ) { index ->
-            binding.pagesView.setCurrentItem(index, false)
-            dialog.dismiss()
-        }
-
-        pickerAdapter.setColumnCount(columns)
-        dialogBinding.groupCountView.text = groupNames.size.toString()
-        dialogBinding.mainList.apply {
-            layoutManager = GridLayoutManager(context, columns)
-            adapter = pickerAdapter
-            applyGroupListPadding(columns)
-            addItemDecoration(groupColumnSpacing)
-        }
-        bindColumnToggle(dialogBinding, columns)
-        dialogBinding.columnSingleView.setOnClickListener {
-            updateGroupColumns(1)
-        }
-        dialogBinding.columnDoubleView.setOnClickListener {
-            updateGroupColumns(2)
-        }
-        dialogBinding.columnTripleView.setOnClickListener {
-            updateGroupColumns(3)
-        }
-        dialogBinding.closeView.setOnClickListener {
-            dialog.dismiss()
-        }
-        dialogBinding.keywordView.addTextChangedListener { text ->
-            val empty = pickerAdapter.filter(text?.toString().orEmpty())
-
-            updateGroupPickerEmptyState(empty)
-        }
-
-        dialog.setContentView(dialogBinding.root)
-        dialog.setOnDismissListener {
-            if (groupPickerDialog === dialog) {
-                groupPickerDialog = null
-                groupPickerAdapter = null
-                groupPickerBinding = null
-                updateMarqueePage()
-            }
-        }
-
-        groupPickerDialog = dialog
-        groupPickerAdapter = pickerAdapter
-        groupPickerBinding = dialogBinding
-        dialog.show()
-        updateMarqueePage()
-
-        dialogBinding.mainList.post {
-            val position = pickerAdapter.visiblePositionOf(binding.pagesView.currentItem)
-            if (position >= 0) dialogBinding.mainList.scrollToPosition(position)
-        }
-    }
-
-    private fun normalizedGroupColumns(): Int {
-        val columns = uiStore.proxyGroupColumns.coerceIn(1, 3)
-        if (uiStore.proxyGroupColumns != columns) {
-            uiStore.proxyGroupColumns = columns
-        }
-        return columns
-    }
-
-    private fun updateGroupColumns(columns: Int) {
-        val normalized = columns.coerceIn(1, 3)
-        val dialogBinding = groupPickerBinding ?: return
-        val pickerAdapter = groupPickerAdapter ?: return
-        val list = dialogBinding.mainList
-        val manager = list.layoutManager as? GridLayoutManager
-        val first = manager?.findFirstVisibleItemPosition() ?: RecyclerView.NO_POSITION
-
-        uiStore.proxyGroupColumns = normalized
-        if (manager == null) {
-            list.layoutManager = GridLayoutManager(context, normalized)
-        } else if (manager.spanCount != normalized) {
-            manager.spanCount = normalized
-        }
-        list.applyGroupListPadding(normalized)
-        pickerAdapter.setColumnCount(normalized)
-        list.invalidateItemDecorations()
-        bindColumnToggle(dialogBinding, normalized)
-        if (first > 0) list.scrollToPosition(first)
-    }
-
-    private fun RecyclerView.applyGroupListPadding(columns: Int) {
-        val gap = if (columns == 1) 0 else context.getPixels(R.dimen.proxy_group_grid_gap)
-        setPaddingRelative(gap, paddingTop, gap, paddingBottom)
-    }
-
-    private fun bindColumnToggle(binding: DialogProxyGroupsBinding, columns: Int) {
-        val density = context.resources.displayMetrics.density
-        val onSurface = context.resolveThemedColor(com.google.android.material.R.attr.colorOnSurface)
-        val primary = context.resolveThemedColor(com.google.android.material.R.attr.colorPrimary)
-        val onPrimary = context.resolveThemedColor(com.google.android.material.R.attr.colorOnPrimary)
-
-        binding.columnToggleView.background = GradientDrawable().apply {
-            cornerRadius = 8f * density
-            setColor(Color.argb(0x14, Color.red(onSurface), Color.green(onSurface), Color.blue(onSurface)))
-        }
-        listOf(
-            binding.columnSingleView to 1,
-            binding.columnDoubleView to 2,
-            binding.columnTripleView to 3,
-        ).forEach { (view, value) ->
-            styleColumnButton(view, value == columns, density, onSurface, primary, onPrimary)
-        }
-    }
-
-    private fun styleColumnButton(
-        view: TextView,
-        selected: Boolean,
-        density: Float,
-        onSurface: Int,
-        primary: Int,
-        onPrimary: Int,
-    ) {
-        view.isSelected = selected
-        view.setTextColor(if (selected) onPrimary else onSurface)
-        view.setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL)
-        view.background = GradientDrawable().apply {
-            cornerRadius = 6f * density
-            setColor(if (selected) primary else Color.TRANSPARENT)
-        }
-    }
-
-    private class GroupColumnSpacing(
-        private val gap: Int,
-    ) : RecyclerView.ItemDecoration() {
-        override fun getItemOffsets(
-            outRect: Rect,
-            view: View,
-            parent: RecyclerView,
-            state: RecyclerView.State,
-        ) {
-            val span = (parent.layoutManager as? GridLayoutManager)?.spanCount ?: 1
-            if (span <= 1) {
-                outRect.setEmpty()
-                return
-            }
-
-            val position = parent.getChildAdapterPosition(view)
-            if (position == RecyclerView.NO_POSITION) return
-
-            val column = position % span
-            val start = column * gap / span
-            val end = gap - (column + 1) * gap / span
-            if (parent.layoutDirection == View.LAYOUT_DIRECTION_RTL) {
-                outRect.left = end
-                outRect.right = start
-            } else {
-                outRect.left = start
-                outRect.right = end
-            }
-            if (position >= span) outRect.top = gap
-        }
-    }
-
-    private fun updateGroupPicker(position: Int) {
-        val empty = groupPickerAdapter?.notifyGroupChanged(position) ?: return
-
-        updateGroupPickerEmptyState(empty)
-    }
-
-    private fun updateGroupPickerEmptyState(empty: Boolean) {
-        val dialogBinding = groupPickerBinding ?: return
-
-        dialogBinding.emptyView.visibility = if (empty) View.VISIBLE else View.GONE
-        dialogBinding.mainList.visibility = if (empty) View.GONE else View.VISIBLE
-    }
-
-    private fun updateGroupNavigation() {
-        if (!useGroupNavigator) return
-
-        val position = binding.pagesView.currentItem.coerceIn(groupNames.indices)
-        val summary = selectionSummary(position)
-        val hasPrevious = position > 0
-        val hasNext = position < groupNames.lastIndex
-
-        if (binding.currentGroupView.text.toString() != groupNames[position]) {
-            binding.currentGroupView.text = groupNames[position]
-        }
-        if (binding.currentGroupSelectionView.text.toString() != summary) {
-            binding.currentGroupSelectionView.text = summary
-        }
-        binding.groupPositionView.text = context.getString(
-            R.string.format_group_position,
-            position + 1,
-            groupNames.size,
-        )
-        binding.groupSelectorView.contentDescription = context.getString(
-            R.string.format_proxy_group_description,
-            groupNames[position],
-            summary,
-            position + 1,
-            groupNames.size,
-        )
-
-        binding.previousGroupView.isEnabled = hasPrevious
-        binding.previousGroupView.alpha = if (hasPrevious) 1f else DISABLED_ALPHA
-        binding.nextGroupView.isEnabled = hasNext
-        binding.nextGroupView.alpha = if (hasNext) 1f else DISABLED_ALPHA
-    }
-
-    private fun selectionSummary(position: Int): String {
-        val current = groupStates[position].now
-
-        return if (current == UNKNOWN_SELECTION) {
-            context.getString(R.string.loading)
-        } else {
-            context.getString(R.string.format_current_proxy, current.ifEmpty { "*" })
-        }
-    }
-
-    private fun updateUrlTestButtonStatus() {
-        val nodeTesting = adapter.hasNodeTests(binding.pagesView.currentItem)
-        binding.urlTestView.isEnabled = !nodeTesting
-        binding.urlTestView.alpha = if (nodeTesting) DISABLED_ALPHA else 1f
-        binding.urlTestFloatView.isEnabled = !nodeTesting
-        if (verticalBottomScrolled || horizontalScrolling || urlTesting) {
-            binding.urlTestFloatView.hide()
-        } else {
-            binding.urlTestFloatView.show()
-        }
-
-        if (urlTesting) {
-            binding.urlTestView.visibility = View.GONE
-            binding.urlTestProgressView.visibility = View.VISIBLE
-        } else {
-            binding.urlTestView.visibility = View.VISIBLE
-            binding.urlTestProgressView.visibility = View.GONE
-        }
-    }
-
-    companion object {
-        private const val MAX_INLINE_GROUPS = 4
-        private const val UNKNOWN_SELECTION = "?"
-        private const val DISABLED_ALPHA = 0.38f
     }
 }

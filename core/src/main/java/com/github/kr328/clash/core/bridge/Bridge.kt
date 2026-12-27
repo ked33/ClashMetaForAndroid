@@ -27,9 +27,11 @@ object Bridge {
     external fun nativeQueryGroup(name: String, sort: String): String?
     external fun nativeQuerySelectorNow(name: String): String?
     external fun nativeQueryNotificationProxy(refresh: Boolean): String
-    external fun nativeHealthCheck(completable: CompletableDeferred<Unit>, name: String, callback: UrlTestCallback?, proxyName: String?)
+    external fun nativeQueryDashboard(request: String): String
+    external fun nativeClearProxyFixed(name: String): Boolean
+    external fun nativeHealthCheck(completable: CompletableDeferred<Unit>, name: String, callback: UrlTestCallback?, proxyName: String?, settings: String)
     external fun nativeHealthCheckAll()
-    external fun nativePatchSelector(selector: String, name: String): Boolean
+    external fun nativePatchSelector(selector: String, name: String, disconnect: Boolean): Boolean
     external fun nativeSetSelectorUpdateListener(callback: SelectorUpdateInterface?)
     external fun nativeLogAppDebug(message: String)
     external fun nativeFetchAndValid(

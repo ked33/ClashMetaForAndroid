@@ -3,17 +3,16 @@ package tunnel
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 	"time"
 
 	"cfa/native/progress"
-
 	"github.com/metacubex/mihomo/adapter/outboundgroup"
 	"github.com/metacubex/mihomo/common/utils"
 	C "github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/constant/provider"
-	"github.com/metacubex/mihomo/log"
 	"github.com/metacubex/mihomo/tunnel"
 )
 
@@ -35,106 +34,138 @@ func groupTestOptions(g outboundgroup.ProxyGroup) (testOptions, error) {
 	return options, err
 }
 
-func HealthCheck(name string, report func([]progress.Delay) bool, proxyName *string) {
-	healthCheck(name, true, report, proxyName)
+type TestSettings struct {
+	Provider bool   `json:"provider"`
+	All      bool   `json:"all"`
+	URL      string `json:"url"`
+	Timeout  int    `json:"timeout"`
 }
 
-func healthCheck(name string, manual bool, report func([]progress.Delay) bool, proxyName *string) {
-	p := tunnel.Proxies()[name]
-
-	if p == nil {
-		log.Warnln("Request health check for `%s`: not found", name)
-
-		return
-	}
-
-	g, ok := p.Adapter().(outboundgroup.ProxyGroup)
-	if !ok {
-		log.Warnln("Request health check for `%s`: invalid type %s", name, p.Type().String())
-
-		return
-	}
-
-	if manual {
-		// Manual tests must also work when providers have no health-check URL.
-		options, err := groupTestOptions(g)
-		if err != nil {
-			log.Warnln("Request health check for `%s`: %s", name, err)
+func globalNodes() []C.Proxy {
+	seen := make(map[C.Proxy]bool)
+	var nodes []C.Proxy
+	add := func(p C.Proxy) {
+		if _, group := p.Adapter().(outboundgroup.ProxyGroup); group || seen[p] {
 			return
 		}
-		expectedStatus, err := utils.NewUnsignedRanges[uint16](options.ExpectedStatus)
-		if err != nil {
-			log.Warnln("Request health check for `%s`: %s", name, err)
+		if p.Type() == C.Reject || p.Type() == C.RejectDrop {
 			return
 		}
+		seen[p] = true
+		nodes = append(nodes, p)
+	}
+	for _, p := range tunnel.Proxies() {
+		add(p)
+	}
+	for _, pr := range tunnel.Providers() {
+		for _, p := range pr.Proxies() {
+			add(p)
+		}
+	}
+	return nodes
+}
 
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if report != nil || proxyName != nil {
-			// Same members and URLTest semantics as GroupBase, with per-result progress.
-			proxies := g.Proxies()
-			if proxyName != nil {
-				// Provider nodes are not necessarily in tunnel.Proxies(). Resolve
-				// within the displayed group, and never fall back to testing all.
-				var selected C.Proxy
-				for _, proxy := range proxies {
-					if proxy.Name() == *proxyName {
-						selected = proxy
-						break
-					}
-				}
-				if selected == nil {
-					log.Warnln("Request node health check: group member not found")
+// Bound simultaneous dials across groups, providers and individual tests.
+var manualSlots = make(chan struct{}, 5)
+
+func HealthCheck(name string, report func([]progress.Delay) bool, target *string, settings TestSettings) error {
+	options := testOptions{TestURL: C.DefaultTestURL}
+	var list []C.Proxy
+	if settings.All {
+		list = globalNodes()
+	} else {
+		var group outboundgroup.ProxyGroup
+		list, group = members(name, settings.Provider)
+		if group != nil {
+			var err error
+			options, err = groupTestOptions(group)
+			if err != nil {
+				return err
+			}
+		} else if p, ok := tunnel.Providers()[name].(interface{ HealthCheckURL() string }); settings.Provider && ok && p.HealthCheckURL() != "" {
+			options.TestURL = p.HealthCheckURL()
+		}
+	}
+	if settings.URL != "" {
+		options.TestURL = settings.URL
+	}
+	if target != nil {
+		var selected C.Proxy
+		for _, p := range list {
+			if p.Name() == *target {
+				selected = p
+				break
+			}
+		}
+		if selected == nil {
+			return errors.New("proxy is no longer a member")
+		}
+		list = []C.Proxy{selected}
+	}
+	if len(list) == 0 {
+		return errors.New("no proxies to test")
+	}
+	expected, err := utils.NewUnsignedRanges[uint16](options.ExpectedStatus)
+	if err != nil {
+		return err
+	}
+	timeout := settings.Timeout
+	if timeout < 250 || timeout > 60000 {
+		timeout = 5000
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	results := make(chan progress.Delay, 64)
+	work := make(chan C.Proxy)
+	var wg sync.WaitGroup
+	for i := 0; i < cap(manualSlots) && i < len(list); i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for p := range work {
+				select {
+				case manualSlots <- struct{}{}:
+				case <-ctx.Done():
 					return
 				}
-				proxies = []C.Proxy{selected}
+				test, stop := context.WithTimeout(ctx, time.Duration(timeout)*time.Millisecond)
+				_, err := p.URLTest(test, options.TestURL, expected)
+				stop()
+				<-manualSlots
+				delay := 0
+				if err == nil && p.LastDelayForTestUrl(options.TestURL) != 65535 {
+					delay = average(p.DelayHistory())
+				}
+				results <- progress.Delay{Name: p.Name(), Delay: delay}
 			}
-			results := make(chan progress.Delay, 64)
-			var wg sync.WaitGroup
-			for _, proxy := range proxies {
-				wg.Add(1)
-				go func(proxy C.Proxy) {
-					defer wg.Done()
-					_, _ = proxy.URLTest(ctx, options.TestURL, expectedStatus)
-					// URLTest commits history before returning, including failed status checks.
-					results <- progress.Delay{
-						Name:  proxy.Name(),
-						Delay: int(proxy.LastDelayForTestUrl(options.TestURL)),
-					}
-				}(proxy)
+		}()
+	}
+	go func() {
+	feed:
+		for _, p := range list {
+			select {
+			case work <- p:
+			case <-ctx.Done():
+				break feed
 			}
-			go func() {
-				wg.Wait()
-				close(results)
-			}()
-			progress.Stream(results, report, cancel)
-			return
 		}
-		if _, err := g.URLTest(ctx, options.TestURL, expectedStatus); err != nil {
-			log.Debugln("Request health check for `%s`: %s", name, err)
-		}
-		return
-	}
-
-	wg := &sync.WaitGroup{}
-
-	for _, pr := range g.Providers() {
-		wg.Add(1)
-
-		go func(provider provider.ProxyProvider) {
-			provider.HealthCheck()
-
-			wg.Done()
-		}(pr)
-	}
-
-	wg.Wait()
+		close(work)
+		wg.Wait()
+		close(results)
+	}()
+	progress.Stream(results, report, cancel)
+	return nil
 }
 
+// Automatic provider health checks remain independent of manual dashboard tests.
 func HealthCheckAll() {
-	for _, g := range QueryProxyGroupNames(false) {
-		go func(group string) {
-			healthCheck(group, false, nil, nil)
-		}(g)
+	for _, name := range QueryProxyGroupNames(false) {
+		_, g := members(name, false)
+		if g == nil {
+			continue
+		}
+		for _, pr := range g.Providers() {
+			go func(p provider.ProxyProvider) { p.HealthCheck() }(pr)
+		}
 	}
 }

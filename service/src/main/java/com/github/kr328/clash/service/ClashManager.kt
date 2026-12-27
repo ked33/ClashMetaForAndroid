@@ -52,7 +52,17 @@ class ClashManager(private val context: Context) : IClashManager,
         return Clash.queryOverride(slot)
     }
 
-    override fun patchSelector(group: String, name: String): Boolean {
+    override fun queryDashboard(request: String): String = Clash.queryDashboard(request)
+
+    override fun clearProxyFixed(group: String): Boolean {
+        val profile = store.activeProfile ?: return false
+        if (!Clash.clearProxyFixed(group)) return false
+        SelectionDao().removeSelected(profile, group)
+        NotificationTitle.selectionChanged()
+        return true
+    }
+
+    override fun patchSelector(group: String, name: String, disconnect: Boolean): Boolean {
         val current = store.activeProfile
         val profile = selectionDebug.profile(current)
         val groupToken = selectionDebug.token(group)
@@ -65,7 +75,7 @@ class ClashManager(private val context: Context) : IClashManager,
         )
 
         val patched = try {
-            Clash.patchSelector(group, name)
+            Clash.patchSelector(group, name, disconnect)
         } catch (e: Exception) {
             selectionDebug.summary(
                 name = "ui_patch_failed",
@@ -147,7 +157,7 @@ class ClashManager(private val context: Context) : IClashManager,
         Clash.clearOverride(slot)
     }
 
-    override suspend fun healthCheck(group: String, observer: IUrlTestObserver?, proxyName: String?) {
+    override suspend fun healthCheck(group: String, observer: IUrlTestObserver?, proxyName: String?, settings: String) {
         val test = Clash.healthCheck(group, observer?.let { callback ->
             { results: List<ProxyDelay> ->
                 try {
@@ -157,7 +167,7 @@ class ClashManager(private val context: Context) : IClashManager,
                     false
                 }
             }
-        }, proxyName)
+        }, proxyName, settings)
         try {
             test.await()
             NotificationTitle.selectionChanged()

@@ -1,198 +1,165 @@
 package com.github.kr328.clash
 
-import com.github.kr328.clash.common.util.intent
+import androidx.activity.OnBackPressedCallback
 import com.github.kr328.clash.core.Clash
-import com.github.kr328.clash.core.model.Proxy
+import com.github.kr328.clash.core.model.DashboardResult
+import com.github.kr328.clash.core.model.Provider
 import com.github.kr328.clash.core.model.ProxyDelay
 import com.github.kr328.clash.design.ProxyDesign
-import com.github.kr328.clash.design.model.ProxyState
+import com.github.kr328.clash.design.ProxyDesign.Request
 import com.github.kr328.clash.remote.StatusClient
 import com.github.kr328.clash.service.remote.IUrlTestObserver
 import com.github.kr328.clash.util.ProxyDelayUpdates
 import com.github.kr328.clash.util.withClash
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
+import com.github.kr328.clash.util.withProfile
+import kotlinx.coroutines.*
 import kotlinx.coroutines.selects.select
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
-import kotlinx.coroutines.withContext
 
 class ProxyActivity : BaseActivity<ProxyDesign>() {
+    private suspend fun activeProfile() = withContext(Dispatchers.IO) {
+        if (StatusClient(this@ProxyActivity).serviceStatus().profileLoaded) {
+            withProfile { queryActive()?.uuid }
+        } else null
+    }
+
     override suspend fun main() {
-        val ready = withContext(Dispatchers.IO) {
-            StatusClient(this@ProxyActivity).serviceStatus().profileLoaded
+        val profile = activeProfile() ?: return finish()
+        val slot = Clash.OverrideSlot.Session
+        val (mode, effective) = withClash { queryOverride(slot).mode to queryTunnelState().mode }
+        val page = ProxyDesign(this, profile.toString(), uiStore, mode, effective) { query ->
+            withClash { DashboardResult.decode(queryDashboard(query.encode())) }
         }
-        if (!ready) {
-            finish()
-            return
+        setContentDesign(page)
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (!page.back()) finish()
+            }
+        })
+
+        var initialStart = true
+        var reloading = false
+        val operations = mutableSetOf<Job>()
+        fun startOperation(block: suspend () -> Unit) {
+            val job = launch { block() }
+            operations.add(job)
+            job.invokeOnCompletion { operations.remove(job) }
         }
 
-        val mode = withClash { queryOverride(Clash.OverrideSlot.Session).mode }
-        val names = withClash { queryProxyGroupNames(uiStore.proxyExcludeNotSelectable) }
-        val states = List(names.size) { ProxyState("?") }
-        val unorderedStates = names.indices.map { names[it] to states[it] }.toMap()
-        val reloadLock = Semaphore(10)
-        val reloadGenerations = IntArray(names.size)
-
-        val design = ProxyDesign(
-            this,
-            mode,
-            names,
-            states,
-            uiStore
-        )
-
-        setContentDesign(design)
-
-        design.requests.send(ProxyDesign.Request.ReloadAll)
-
-        while (isActive) {
-            select<Unit> {
-                events.onReceive {
-                    when (it) {
-                        Event.ActivityStart -> design.requestRedrawVisible()
-                        Event.ProfileLoading,
-                        Event.ClashStop,
-                        Event.ServiceRecreated -> finish()
-                        Event.ProfileLoaded -> {
-                            val newNames = withClash {
-                                queryProxyGroupNames(uiStore.proxyExcludeNotSelectable)
+        while (isActive && !isFinishing) {
+            try {
+                select<Unit> {
+                    events.onReceive { event ->
+                        when (event) {
+                            Event.ActivityStop -> page.stopped()
+                            Event.ProfileLoading -> {
+                                initialStart = false
+                                reloading = true
+                                page.loading()
+                                operations.toList().forEach { it.cancel() }
                             }
-
-                            if (newNames != names) {
-                                startActivity(ProxyActivity::class.intent)
-
-                                finish()
-                            } else {
-                                design.requests.trySend(ProxyDesign.Request.ReloadAll)
+                            Event.ActivityStart, Event.ProfileLoaded -> {
+                                if (activityStarted) {
+                                    if (!initialStart || event == Event.ProfileLoaded) {
+                                        if (activeProfile() != profile) {
+                                            finish()
+                                            return@onReceive
+                                        }
+                                        val state = withClash { queryOverride(slot).mode to queryTunnelState().mode }
+                                        page.modeChanged(state.first, state.second)
+                                    }
+                                    initialStart = false
+                                    reloading = false
+                                    page.started()
+                                }
                             }
+                            Event.ClashStop, Event.ServiceRecreated -> finish()
+                            else -> Unit
                         }
-                        else -> Unit
+                    }
+                    page.requests.onReceive { request ->
+                        if (reloading) return@onReceive
+                        // Serialize selection writes, including returning to automatic before a test.
+                        when (request) {
+                            is Request.Mode -> {
+                                withClash {
+                                    val config = queryOverride(slot)
+                                    config.mode = request.mode
+                                    patchOverride(slot, config)
+                                }
+                            }
+                            is Request.Select -> {
+                                if (!withClash { patchSelector(request.group, request.name, request.disconnect) }) page.failed()
+                                page.changed(request.group)
+                            }
+                            is Request.Clear -> {
+                                if (!withClash { clearProxyFixed(request.name) }) page.failed()
+                                page.changed(request.name)
+                            }
+                            is Request.TestNodes -> {
+                                if (request.clear) {
+                                    try {
+                                        check(withClash { clearProxyFixed(requireNotNull(request.name)) })
+                                        page.changed(requireNotNull(request.name))
+                                    } catch (e: Exception) {
+                                        page.finishTest(request, false)
+                                        throw e
+                                    }
+                                }
+                                startOperation { test(page, request) }
+                            }
+                            is Request.Update -> startOperation { update(page, request.names) }
+                        }
                     }
                 }
-                design.requests.onReceive {
-                    when (it) {
-                        ProxyDesign.Request.ReLaunch -> {
-                            startActivity(ProxyActivity::class.intent)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                page.failed()
+            }
+        }
+    }
 
-                            finish()
-                        }
-                        ProxyDesign.Request.ReloadAll -> {
-                            names.indices.forEach { idx ->
-                                val generation = ++reloadGenerations[idx]
-                                design.requests.trySend(ProxyDesign.Request.Reload(idx, generation))
-                            }
-                        }
-                        is ProxyDesign.Request.Reload -> {
-                            launch {
-                                if (it.generation != reloadGenerations[it.index]) return@launch
-
-                                // Preserve results that arrive after this snapshot request starts.
-                                design.prepareGroupReload(it.index)
-                                val group = reloadLock.withPermit {
-                                    withClash {
-                                        queryProxyGroup(names[it.index], uiStore.proxySort)
-                                    }
-                                }
-
-                                if (it.generation != reloadGenerations[it.index]) return@launch
-
-                                val state = states[it.index]
-
-                                state.now = group.now
-
-                                design.updateGroup(
-                                    it.index,
-                                    group.proxies,
-                                    group.type == "Selector" || group.type == "Fallback",
-                                    state,
-                                    unorderedStates
-                                )
-                            }
-                        }
-                        is ProxyDesign.Request.Select -> {
-                            val patched = withClash {
-                                patchSelector(names[it.index], it.name)
-                            }
-                            if (patched) {
-                                val generation = ++reloadGenerations[it.index]
-                                design.requests.send(ProxyDesign.Request.Reload(it.index, generation))
-                            } else {
-                                design.requests.send(ProxyDesign.Request.ReloadAll)
-                            }
-                        }
-                        is ProxyDesign.Request.UrlTest -> {
-                            val proxyName = it.name
-                            launch testing@ {
-                                val progress = ProxyDelayUpdates()
-                                val updater = launch {
-                                    try {
-                                        for (signal in progress.available) {
-                                            design.updateDelays(it.index, progress.drain(), activityStarted)
-                                        }
-                                    } finally {
-                                        progress.cancel()
-                                    }
-                                }
-                                try {
-                                    withClash {
-                                        val observer = object : IUrlTestObserver {
-                                            override fun onResults(results: List<ProxyDelay>): Boolean =
-                                                this@testing.isActive && progress.offer(results)
-                                        }
-                                        healthCheck(names[it.index], observer, proxyName)
-                                    }
-
-                                    progress.close()
-                                    updater.join()
-                                    val generation = ++reloadGenerations[it.index]
-                                    if (proxyName == null) {
-                                        // Group tests sort once at the end. Single-node tests retain position.
-                                        val group = withClash {
-                                            queryProxyGroup(names[it.index], uiStore.proxySort)
-                                        }
-                                        if (generation == reloadGenerations[it.index]) {
-                                            val state = states[it.index]
-                                            state.now = group.now
-                                            design.updateGroup(
-                                                it.index, group.proxies,
-                                                group.type == "Selector" || group.type == "Fallback",
-                                                state, unorderedStates
-                                            )
-                                        }
-                                    } else {
-                                        // A test can change fallback selection. Read only that small value.
-                                        val now = withClash { queryProxyGroupNow(names[it.index]) }
-                                        if (generation == reloadGenerations[it.index] && now != null) {
-                                            if (states[it.index].now != now) {
-                                                states[it.index].now = now
-                                                design.requestRedrawVisible()
-                                            }
-                                        }
-                                    }
-                                } finally {
-                                    progress.cancel()
-                                    updater.cancel()
-                                    if (proxyName == null) design.finishUrlTesting(it.index)
-                                    else design.finishNodeTesting(it.index, proxyName)
-                                }
-                            }
-                        }
-                        is ProxyDesign.Request.PatchMode -> {
-                            design.showModeSwitchTips()
-
-                            withClash {
-                                val o = queryOverride(Clash.OverrideSlot.Session)
-
-                                o.mode = it.mode
-
-                                patchOverride(Clash.OverrideSlot.Session, o)
-                            }
-                        }
-                    }
+    private suspend fun update(page: ProxyDesign, names: List<String>) {
+        var failed = false
+        try {
+            for (name in names) {
+                try {
+                    withClash { updateProvider(Provider.Type.Proxy, name) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    failed = true
                 }
             }
+            if (failed) page.failed()
+        } finally {
+            page.updated(names)
+        }
+    }
+
+    private suspend fun test(page: ProxyDesign, request: Request.TestNodes) = coroutineScope {
+        val progress = ProxyDelayUpdates()
+        val updater = launch {
+            for (signal in progress.available) page.results(request, progress.drain())
+        }
+        var success = false
+        try {
+            val observer = object : IUrlTestObserver {
+                override fun onResults(results: List<ProxyDelay>) =
+                    this@coroutineScope.isActive && progress.offer(results)
+            }
+            withClash { healthCheck(request.name.orEmpty(), observer, request.node, request.settings.encode()) }
+            progress.close()
+            updater.join()
+            success = true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            page.failed()
+        } finally {
+            progress.cancel()
+            updater.cancel()
+            page.finishTest(request, success)
         }
     }
 }
