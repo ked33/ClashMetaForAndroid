@@ -270,7 +270,7 @@ internal class GroupCard(
 
     private fun bindGrid() {
         if (!opened) return
-        val child = grid ?: NodeGrid(style,page.pages,prefs,::select,::test,
+        val child = grid ?: NodeGrid(style,page.pages,prefs,overlay,::select,::test,
             { page.latest(source,it) }, {
                 Test(source, it) in page.running ||
                     Test(source) in page.running || Test(null) in page.running

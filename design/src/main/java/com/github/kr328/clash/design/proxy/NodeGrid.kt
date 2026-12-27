@@ -66,6 +66,7 @@ internal class NodeGrid(
     private val colors: Palette,
     private val pages: NodePages,
     private val prefs: DashboardPreferences,
+    private val overlay: Boolean,
     private val select: (String) -> Unit,
     private val test: (String) -> Unit,
     private val latest: (String) -> Int?,
@@ -75,7 +76,7 @@ internal class NodeGrid(
 
     private val ctx = colors.ctx
     val view = ctx.recycler()
-    private val layout = GridLayoutManager(ctx, 1)
+    private val layout = GridLayoutManager(ctx, if (overlay) 2 else 1)
     private var total = 0
     private var error = false
     private var selected = ""
@@ -117,7 +118,7 @@ internal class NodeGrid(
     }
 
     private fun updateWidth(width: Int) {
-        layout.spanCount = max(1, width / ctx.dp(prefs.minWidth + 8))
+        if (!overlay) layout.spanCount = max(1, width / ctx.dp(prefs.minWidth + 8))
         if (::source.isInitialized) resize()
     }
 
@@ -241,9 +242,9 @@ internal class NodeGrid(
             else -> R.string.dash_loading
         }
         card.bind(item, name == selected && name.isNotEmpty(),
-            latest(name) ?: item?.delay ?: 0, testing(name), prefs.compact, prefs.nodeNameLines, placeholder,
+            latest(name) ?: item?.delay ?: 0, testing(name), prefs.compact, prefs.nodeNameLines,
+            baseRowHeight(), placeholder,
             if (selectable) select else null, test)
-        card.layoutParams = RecyclerView.LayoutParams(MATCH, card.requiredHeight(baseRowHeight()))
     }
     override fun onViewRecycled(holder: Holder) = holder.card.clear()
 }
@@ -264,6 +265,7 @@ internal class NodeCard(private val colors: Palette) : View(colors.ctx) {
     private var titleLineHeight = 0f
     private var nameLineLimit = 1
     private var baseHeight = 0
+    private var fittedWidth = -1
     private var compact = false
     private var onTest: ((String) -> Unit)? = null
     private var onSelect: ((String) -> Unit)? = null
@@ -292,10 +294,10 @@ internal class NodeCard(private val colors: Palette) : View(colors.ctx) {
     }
 
     fun bind(node: DashboardNode?, selected: Boolean, delay: Int, testing: Boolean,
-             small: Boolean, nameLines: Int, placeholder: Int,
+             small: Boolean, nameLines: Int, baseHeight: Int, placeholder: Int,
              select: ((String) -> Unit)?, test: (String) -> Unit) {
         val old = item
-        val lineSettingChanged = nameLineLimit != nameLines
+        val newTitle = node?.name ?: context.getString(placeholder)
         item = node
         onSelect = select
         onTest = test
@@ -304,12 +306,15 @@ internal class NodeCard(private val colors: Palette) : View(colors.ctx) {
         isClickable = node != null && !node.section && select != null
         isFocusable = node != null && !node.section
         isLongClickable = isFocusable
-        if (old != node || compact != small || lineSettingChanged || node == null) {
-            title = node?.name ?: context.getString(placeholder)
+        if (title != newTitle || old?.type != node?.type || old?.now != node?.now ||
+            compact != small || nameLineLimit != nameLines || this.baseHeight != baseHeight) {
+            title = newTitle
             subtitle = node?.let { if (it.now.isEmpty()) it.type else it.type + " · " + it.now }.orEmpty()
             compact = small
             nameLineLimit = nameLines
-            fit(width)
+            this.baseHeight = baseHeight
+            fittedWidth = -1
+            requestLayout()
         }
         latency = when { testing -> "···"; delay > 0 -> delay.toString(); else -> "ϟ" }
         contentDescription = listOf(title, subtitle, if (testing) context.getString(R.string.dash_testing) else latency)
@@ -317,9 +322,15 @@ internal class NodeCard(private val colors: Palette) : View(colors.ctx) {
         invalidate()
     }
 
-    fun requiredHeight(baseHeight: Int): Int {
-        this.baseHeight = baseHeight
-        return (baseHeight + (titleLines.size - 1) * titleLineHeight).toInt()
+    // Redraws also bind attached cards. Keep the grid's span and ViewHolder layout params intact.
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val width = MeasureSpec.getSize(widthMeasureSpec)
+        if (fittedWidth != width) {
+            fit(width)
+            fittedWidth = width
+        }
+        val desiredHeight = (baseHeight + (titleLines.size - 1) * titleLineHeight).toInt()
+        setMeasuredDimension(width, resolveSize(desiredHeight, heightMeasureSpec))
     }
 
     override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
@@ -381,16 +392,7 @@ internal class NodeCard(private val colors: Palette) : View(colors.ctx) {
             ).toString()
         }
     }
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        fit(w)
-        if (baseHeight <= 0) return
-        val params = layoutParams ?: return
-        val height = requiredHeight(baseHeight)
-        if (params.height != height) {
-            params.height = height
-            layoutParams = params
-        }
-    }
+
     override fun onDraw(canvas: Canvas) {
         val d = density
         val left = if (compact) 8*d else 12*d
