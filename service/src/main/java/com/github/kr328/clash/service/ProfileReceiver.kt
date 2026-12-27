@@ -21,6 +21,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 class ProfileReceiver : BroadcastReceiver() {
@@ -47,9 +48,7 @@ class ProfileReceiver : BroadcastReceiver() {
 
     companion object {
         private val RETRY_DELAY = TimeUnit.MINUTES.toMillis(15)
-
-        // Map.merge requires API 24. Guard both increment and reset with the same lock.
-        private val failures = HashMap<UUID, Int>()
+        private val failures = ConcurrentHashMap<UUID, Int>()
 
         private val lock = Mutex()
         private var initialized: Boolean = false
@@ -83,7 +82,7 @@ class ProfileReceiver : BroadcastReceiver() {
         }
 
         fun scheduleNext(context: Context, imported: Imported) {
-            synchronized(failures) { failures.remove(imported.uuid) }
+            failures.remove(imported.uuid)
 
             val intent = pendingIntentOf(context, imported)
 
@@ -117,11 +116,7 @@ class ProfileReceiver : BroadcastReceiver() {
                 return
 
             // retry after a failed update: 15, 30, 60 ... minutes, never later than the profile's own interval
-            val attempt = synchronized(failures) {
-                val next = (failures[imported.uuid] ?: 0) + 1
-                failures[imported.uuid] = next
-                next
-            }
+            val attempt = failures.merge(imported.uuid, 1) { a, b -> a + b } ?: 1
             val delay = minOf(imported.interval, RETRY_DELAY shl (attempt - 1).coerceAtMost(10))
 
             context.getSystemService<AlarmManager>()
