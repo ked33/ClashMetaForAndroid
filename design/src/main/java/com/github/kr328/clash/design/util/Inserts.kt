@@ -31,5 +31,16 @@ fun View.setOnInsertsChangedListener(adaptLandscape: Boolean = true, listener: (
         compat.toWindowInsets()!!
     }
 
-    requestApplyInsets()
+    if (ViewCompat.isAttachedToWindow(this)) {
+        ViewCompat.requestApplyInsets(this)
+    } else {
+        addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(view: View) {
+                view.removeOnAttachStateChangeListener(this)
+                ViewCompat.requestApplyInsets(view)
+            }
+
+            override fun onViewDetachedFromWindow(view: View) = Unit
+        })
+    }
 }

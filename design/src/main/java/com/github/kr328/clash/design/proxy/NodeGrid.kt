@@ -10,6 +10,7 @@ import android.view.ViewGroup
 import android.view.ViewConfiguration
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Toast
+import androidx.core.view.doOnLayout
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.github.kr328.clash.core.model.*
@@ -98,10 +99,8 @@ internal class NodeGrid(
                 if (total == 0 || at(position)?.section == true) layout.spanCount else 1
         }
         view.addOnLayoutChangeListener { _, l, _, r, _, ol, _, or, _ ->
-            if (r - l != or - ol) {
-                updateWidth(r - l)
-                align()
-            }
+            if (r > l) updateWidth(r - l)
+            if (r - l != or - ol) align()
         }
         view.addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrolled(rv: RecyclerView, dx: Int, dy: Int) {
@@ -126,6 +125,9 @@ internal class NodeGrid(
         selected = row.now
         selectable = !request.provider && row.selectable
         if (view.width > 0) updateWidth(view.width)
+        view.doOnLayout {
+            if (view.adapter != null && view.width > 0) updateWidth(view.width)
+        }
         if (::source.isInitialized && source == request && view.adapter != null) {
             redraw()
             return
