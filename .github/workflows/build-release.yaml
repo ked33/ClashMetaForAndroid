@@ -192,14 +192,6 @@ jobs:
           echo "name=$(basename "$APK")" >> "$GITHUB_OUTPUT"
           ls -lh "$APK"
 
-      - name: Delete legacy Prerelease-alpha (cleanup)
-        uses: dev-drprasad/delete-tag-and-release@v1.1
-        with:
-          tag_name: Prerelease-alpha
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          delete_release: true
-        continue-on-error: true
-
       - name: Upload formal Release
         uses: softprops/action-gh-release@v3
         with:
