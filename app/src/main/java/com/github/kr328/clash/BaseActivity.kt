@@ -207,7 +207,7 @@ abstract class BaseActivity<D : Design<*>> : AppCompatActivity(),
     }
 
     private fun refreshRootModeIndicator() {
-        val indicator = design?.root?.findViewById<View>(DesignR.id.activity_bar_root_indicator)
+        val indicator = design?.root?.findViewById<View>(R.id.activity_bar_root_indicator)
             ?: return
         indicator.visibility = if (clashRunning && uiStore.runMode == RunMode.ROOT) {
             View.VISIBLE
