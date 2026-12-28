@@ -17,16 +17,11 @@ class UiStore(context: Context) {
             .asStoreProvider()
     )
 
-    // Keep the old setting as the fallback for upgrades (including boot before opening Settings).
+    // Missing or unknown values fall back to VPN during upgrades and boot.
     private var modeName by store.string("run_mode", "")
     var runMode: RunMode
-        get() = RunMode.resolve(modeName, enableVpn)
+        get() = RunMode.resolve(modeName)
         set(value) { modeName = value.name }
-
-    private var enableVpn: Boolean by store.boolean(
-        key = "enable_vpn",
-        defaultValue = true
-    )
 
     var darkMode: DarkMode by store.enum(
         key = "dark_mode",

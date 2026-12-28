@@ -58,11 +58,11 @@ class NetworkSettingsDesign(
 
         val screen = preferenceScreen(context) {
             val mode = uiStore.runMode
-            val editable = !running && mode != RunMode.PROXY
+            val editable = !running
             selectableList(
                 value = uiStore::runMode,
                 values = RunMode.values(),
-                valuesText = arrayOf(R.string.run_vpn, R.string.run_root, R.string.run_proxy),
+                valuesText = arrayOf(R.string.run_vpn, R.string.run_root),
                 icon = R.drawable.ic_baseline_vpn_lock,
                 title = R.string.run_mode,
             ) {

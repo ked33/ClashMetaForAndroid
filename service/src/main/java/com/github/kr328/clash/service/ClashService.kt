@@ -57,9 +57,9 @@ class ClashService : BaseService() {
         val network = install(NetworkObserveModule(self))
 
         if (store.dynamicNotification)
-            install(DynamicNotificationModule(self))
+            install(DynamicNotificationModule(self, rootMode))
         else
-            install(StaticNotificationModule(self))
+            install(StaticNotificationModule(self, rootMode))
 
         install(AppListCacheModule(self))
         install(TimeZoneModule(self))
@@ -119,6 +119,7 @@ class ClashService : BaseService() {
         if (!started) {
             started = true
             rootMode = intent?.action == ROOT
+            StaticNotificationModule.notifyLoadingNotification(this, rootMode)
             runtime.launch()
             if (!rootMode) sendClashStarted()
         }

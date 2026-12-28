@@ -19,7 +19,6 @@ fun Context.startClashService(): Intent? {
             startForegroundServiceCompat(TunService::class.intent)
         }
         RunMode.ROOT -> startForegroundServiceCompat(ClashService::class.intent.setAction(ClashService.ROOT))
-        RunMode.PROXY -> startForegroundServiceCompat(ClashService::class.intent)
     }
 
     return null

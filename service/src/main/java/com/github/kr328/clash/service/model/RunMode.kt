@@ -1,11 +1,10 @@
 package com.github.kr328.clash.service.model
 
 enum class RunMode {
-    VPN, ROOT, PROXY;
+    VPN, ROOT;
 
     companion object {
-        fun resolve(name: String?, legacyVpn: Boolean): RunMode =
-            entries.find { it.name == name } ?: if (legacyVpn) VPN else PROXY
+        fun resolve(name: String?): RunMode = entries.find { it.name == name } ?: VPN
     }
 }
 

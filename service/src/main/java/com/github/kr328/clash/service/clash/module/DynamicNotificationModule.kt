@@ -22,9 +22,9 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.selects.select
 import java.util.concurrent.TimeUnit
 
-class DynamicNotificationModule(service: Service) : Module<Unit>(service) {
+class DynamicNotificationModule(service: Service, rootMode: Boolean = false) : Module<Unit>(service) {
     private val builder = NotificationCompat.Builder(service, StaticNotificationModule.CHANNEL_ID)
-        .setSmallIcon(R.drawable.ic_logo_service)
+        .setSmallIcon(StaticNotificationModule.smallIcon(rootMode))
         .setOngoing(true)
         .setColor(service.getColorCompat(R.color.color_clash))
         .setOnlyAlertOnce(true)

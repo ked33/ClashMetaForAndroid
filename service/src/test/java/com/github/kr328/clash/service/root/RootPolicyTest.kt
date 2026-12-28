@@ -34,9 +34,9 @@ class RootPolicyTest {
     }
 
     @Test fun upgradeAndUnknownPreferences() {
-        assertEquals(RunMode.VPN, RunMode.resolve(null, true))
-        assertEquals(RunMode.PROXY, RunMode.resolve("", false))
-        assertEquals(RunMode.ROOT, RunMode.resolve("ROOT", true))
+        assertEquals(RunMode.VPN, RunMode.resolve(null))
+        assertEquals(RunMode.VPN, RunMode.resolve(""))
+        assertEquals(RunMode.ROOT, RunMode.resolve("ROOT"))
         assertEquals(Congestion.CUBIC, Congestion.resolve("invalid"))
         Congestion.entries.forEach { assertEquals(it, Congestion.resolve(it.id)) }
     }

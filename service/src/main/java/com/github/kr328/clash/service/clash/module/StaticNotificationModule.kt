@@ -22,9 +22,9 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.selects.select
 import java.util.concurrent.TimeUnit
 
-class StaticNotificationModule(service: Service) : Module<Unit>(service) {
+class StaticNotificationModule(service: Service, rootMode: Boolean = false) : Module<Unit>(service) {
     private val builder = NotificationCompat.Builder(service, CHANNEL_ID)
-        .setSmallIcon(R.drawable.ic_logo_service)
+        .setSmallIcon(smallIcon(rootMode))
         .setOngoing(true)
         .setColor(service.getColorCompat(R.color.color_clash))
         .setOnlyAlertOnce(true)
@@ -104,10 +104,10 @@ class StaticNotificationModule(service: Service) : Module<Unit>(service) {
             )
         }
 
-        fun notifyLoadingNotification(service: Service) {
+        fun notifyLoadingNotification(service: Service, rootMode: Boolean = false) {
             val notification =
                 NotificationCompat.Builder(service, CHANNEL_ID)
-                    .setSmallIcon(R.drawable.ic_logo_service)
+                    .setSmallIcon(smallIcon(rootMode))
                     .setOngoing(true)
                     .setColor(service.getColorCompat(R.color.color_clash))
                     .setOnlyAlertOnce(true)
@@ -117,5 +117,8 @@ class StaticNotificationModule(service: Service) : Module<Unit>(service) {
 
             service.startForegroundCompat(R.id.nf_clash_status, notification)
         }
+
+        fun smallIcon(rootMode: Boolean): Int =
+            if (rootMode) R.drawable.ic_vpn_lock else R.drawable.ic_logo_service
     }
 }
