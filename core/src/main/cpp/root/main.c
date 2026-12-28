@@ -46,16 +46,17 @@ bool send_full(int fd, const void *src, size_t size) {
 }
 
 // Run only the fixed Android tools selected by the helper. No shell or client commands.
-int execute(char *out, size_t cap, const char *input, const char *const argv[]) {
-    if (out && (!cap || input)) return -1;
+static int execute_command(char *out, size_t cap, const char *input, const char *const argv[],
+                           bool merge_errors) {
+    if ((merge_errors && !out) || (out && (!cap || input))) return -1;
     int pipefd[2];
     if (pipe2(pipefd, O_CLOEXEC)) return -1;
     pid_t pid = fork();
     if (pid == 0) {
         int devnull = open("/dev/null", O_RDWR | O_CLOEXEC);
-        dup2(input ? pipefd[0] : devnull, STDIN_FILENO);
-        dup2(out ? pipefd[1] : devnull, STDOUT_FILENO);
-        dup2(devnull, STDERR_FILENO);
+        if (devnull < 0 || dup2(input ? pipefd[0] : devnull, STDIN_FILENO) < 0 ||
+            dup2(out ? pipefd[1] : devnull, STDOUT_FILENO) < 0 ||
+            dup2(merge_errors ? pipefd[1] : devnull, STDERR_FILENO) < 0) _exit(127);
         alarm(6);
         execv(argv[0], (char *const *)argv);
         _exit(127);
@@ -81,6 +82,16 @@ int execute(char *out, size_t cap, const char *input, const char *const argv[]) 
     int status;
     while (waitpid(pid, &status, 0) < 0) if (errno != EINTR) return -1;
     return ok && WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+int execute(char *out, size_t cap, const char *input, const char *const argv[]) {
+    return execute_command(out, cap, input, argv, false);
+}
+
+// Only table inspection needs stderr. Drain one bounded capture and never log its contents.
+int list_table(char *out, size_t cap, const char *tool, const char *type, const char *chain) {
+    const char *const args[] = {tool, "-w", "2", "-t", type, "-S", chain, NULL};
+    return execute_command(out, cap, NULL, args, true);
 }
 
 int create_tun(void) {

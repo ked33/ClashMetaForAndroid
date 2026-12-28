@@ -17,9 +17,10 @@
 #define DNS6 "fdfe:dcba:9876::2"
 
 struct uid_range { uint32_t first, last; };
+struct ip6_tables { bool nat, filter; };
 struct config {
     bool ipv6, bypass, dns;
-    bool ipv6_nat, ipv6_filter;
+    struct ip6_tables ip6;
     unsigned count;
     struct uid_range uid[MAX_RANGES];
 };
@@ -31,6 +32,7 @@ extern bool route_conflict;
 bool read_full(int fd, void *dst, size_t size);
 bool send_full(int fd, const void *src, size_t size);
 int execute(char *out, size_t cap, const char *input, const char *const argv[]);
+int list_table(char *out, size_t cap, const char *tool, const char *type, const char *chain);
 #define run(...) (execute(NULL, 0, NULL, (const char *const[]){__VA_ARGS__, NULL}) == 0)
 #define capture(buf, ...) (execute(buf, sizeof(buf), NULL, (const char *const[]){__VA_ARGS__, NULL}) == 0)
 bool restore(bool v6, const char *data);

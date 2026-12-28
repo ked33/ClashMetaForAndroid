@@ -7,6 +7,13 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class RootPolicyTest {
+    @Test fun tunDnsTargetsFollowSessionFlags() {
+        assertEquals("172.19.0.2", rootDnsAddresses(ipv6 = false, hijack = false))
+        assertEquals("172.19.0.2,fdfe:dcba:9876::2", rootDnsAddresses(ipv6 = true, hijack = false))
+        assertEquals("0.0.0.0", rootDnsAddresses(ipv6 = false, hijack = true))
+        assertEquals("0.0.0.0,::", rootDnsAddresses(ipv6 = true, hijack = true))
+    }
+
     @Test fun upgradeAndUnknownPreferences() {
         assertEquals(RunMode.VPN, RunMode.resolve(null, true))
         assertEquals(RunMode.PROXY, RunMode.resolve("", false))

@@ -197,9 +197,9 @@ int still_tethered(const char *iface, int index, int type) {
 
 static bool addresses(struct downstream *d) {
     char output[8192];
-    if (d->index <= 0 || !capture(output, IP, "-o", "addr", "show", "dev", d->name)) return false;
+    if (d->index <= 0 || !capture(output, IP, "-o", "addr", "show", "dev", d->name) ||
+        strlen(output) == sizeof(output)-1) return false;
     char *line, *rest = output;
-    bool ipv4 = false;
     while ((line = strsep(&rest, "\n"))) {
         char addr[64];
         if (sscanf(line, "%*d: %*s %*s %63s", addr) != 1) continue;
@@ -222,9 +222,8 @@ static bool addresses(struct downstream *d) {
         if (duplicate) continue;
         if (d->count == MAX_ADDR) return false;
         strcpy(d->cidr[d->count++], net);
-        if (!v6) ipv4 = true;
     }
-    return ipv4;
+    return d->count > 0;
 }
 
 static bool has_family(const struct downstream *d, bool v6) {
@@ -234,11 +233,9 @@ static bool has_family(const struct downstream *d, bool v6) {
 }
 
 static bool firewall(const struct downstream *d, int type, bool v6) {
+    if (!has_family(d, v6)) return true;
     char rules[2048], chain[32];
     snprintf(chain, sizeof(chain), "%s%s", prefix, suffix[type]);
-    if (v6 && !cfg.ipv6) return true; // the policy table rejects public IPv6
-    if (v6 && !has_family(d, true)) return true;
-    if (v6 && !cfg.ipv6_filter) return false;
     snprintf(rules, sizeof(rules),
         "*filter\n:%s - [0:0]\n"
         "-A %s -i %s -o " TUN_NAME " -j ACCEPT\n"
@@ -246,9 +243,8 @@ static bool firewall(const struct downstream *d, int type, bool v6) {
         "-I FORWARD 1 -j %s\nCOMMIT\n",
         chain, chain, d->name, chain, d->name, chain);
     if (!restore(v6, rules)) return false;
-    if (!cfg.dns || (v6 && !cfg.ipv6_nat)) return true;
-    // IPv6 DNS uses the TUN fallback when the kernel has no IPv6 nat table.
-    // IPv4 DNAT also catches Android's gateway DNS, which would otherwise be delivered locally.
+    if (!cfg.dns || (v6 && !cfg.ip6.nat)) return true;
+    // Gateway DNS is locally delivered and only covered when DNAT is available.
     snprintf(rules, sizeof(rules),
         "*nat\n:%s - [0:0]\n"
         "-A %s -i %s -p udp --dport 53 -j DNAT --to-destination %s\n"
@@ -280,7 +276,10 @@ static bool detach(int type) {
 
 static int attach(struct downstream *d, int type) {
     if (!d->name[0]) return detach(type) ? WAITING : RESTORE_FAILED;
-    if (!addresses(d)) return detach(type) ? FAILED : RESTORE_FAILED;
+    // A late IPv6 prefix must invalidate an IPv4-only attachment. Check before
+    // installing either family's rules so failure only affects this interface.
+    if (!addresses(d) || (!cfg.ip6.filter && has_family(d, true)))
+        return detach(type) ? FAILED : RESTORE_FAILED;
     if (rolling_back[type] || memcmp(d, &active[type], sizeof(*d))) {
         if (!detach(type)) return RESTORE_FAILED;
         active[type] = *d;
@@ -290,6 +289,7 @@ static int attach(struct downstream *d, int type) {
             installed_routes[type] |= 1U << j;
         }
         if (!firewall(d, type, false) || !firewall(d, type, true)) goto fail;
+        // Keep both policy rules, including the IPv6 rejection route when disabled.
         for (int i = 0; i < 2; ++i) {
             if (!client_rule(true, i, d->name)) goto fail;
             installed_rules[type] |= 1U << i;

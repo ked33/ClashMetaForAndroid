@@ -28,13 +28,53 @@ enum table_probe_result {
     TABLE_ERROR,
 };
 
-static enum table_probe_result probe_table(const char *tool, const char *type) {
-    int status = execute(NULL, 0, NULL,
-                         (const char *const[]){tool, "-w", "2", "-t", type, "-S", NULL});
+// Android legacy ip6tables reports VERSION_PROBLEM (3) for both ENOENT and
+// incompatible modules. Never treat a lock timeout or a permission error as absence.
+static bool missing_ip6_table(int status, const char *output, const char *type) {
+    if (status != 3 && status != 1) return false;
+    char diagnostic[96];
+    snprintf(diagnostic, sizeof(diagnostic), "can't initialize ip6tables table `%s': Table does not exist", type);
+    return strstr(output, diagnostic) != NULL;
+}
 
-    if (status == 0) return TABLE_AVAILABLE;
-    if (status == 1) return TABLE_MISSING;
-    return TABLE_ERROR;
+static enum table_probe_result probe_table(bool v6, const char *type) {
+    char output[65536] = {0}, match[48];
+    int status = list_table(output, sizeof(output), v6 ? IPT6 : IPT, type, NULL);
+    if (strlen(output) == sizeof(output)-1) return TABLE_ERROR;
+    if (status) {
+        if (v6 && missing_ip6_table(status, output, type)) return TABLE_MISSING;
+#ifdef __ANDROID__
+        __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, "IPv%d %s probe failed (%d)", v6 ? 6 : 4, type, status);
+#endif
+        return TABLE_ERROR;
+    }
+    snprintf(match, sizeof(match), "-N %s", prefix);
+    if (strstr(output, match)) {
+        route_conflict = true;
+        return TABLE_ERROR;
+    }
+    return TABLE_AVAILABLE;
+}
+
+static bool check_firewall(void) {
+    cfg.ip6 = (struct ip6_tables){0};
+    if (probe_table(false, "nat") != TABLE_AVAILABLE ||
+        probe_table(false, "filter") != TABLE_AVAILABLE) return false;
+    if (!cfg.ipv6) return true;
+
+    enum table_probe_result nat = cfg.dns ? probe_table(true, "nat") : TABLE_MISSING;
+    if (nat == TABLE_ERROR) return false;
+    enum table_probe_result filter = probe_table(true, "filter");
+    if (filter == TABLE_ERROR) return false;
+    cfg.ip6.nat = nat == TABLE_AVAILABLE;
+    cfg.ip6.filter = filter == TABLE_AVAILABLE;
+#ifdef __ANDROID__
+    if (cfg.dns && !cfg.ip6.nat)
+        __android_log_print(ANDROID_LOG_WARN, LOG_TAG, "IPv6 nat unavailable: only DNS routed to TUN is intercepted");
+    if (!cfg.ip6.filter)
+        __android_log_print(ANDROID_LOG_WARN, LOG_TAG, "IPv6 filter unavailable: cannot proxy dual-stack tethering");
+#endif
+    return true;
 }
 
 bool restore(bool v6, const char *data) {
@@ -45,8 +85,13 @@ bool restore(bool v6, const char *data) {
 static bool chain_remove(const char *tool, const char *type, const char *hook, const char *suffix) {
     char name[32];
     snprintf(name, sizeof(name), "%s%s", prefix, suffix);
-    int status = execute(NULL, 0, NULL, (const char *const[]){tool, "-w", "2", "-t", type, "-S", name, NULL});
-    if (status != 0) return status == 1; // chain absent
+    char output[512] = {0};
+    int status = list_table(output, sizeof(output), tool, type, name);
+    if (status != 0) {
+        if (strlen(output) == sizeof(output)-1) return false;
+        if (!strcmp(tool, IPT6) && missing_ip6_table(status, output, type)) return true;
+        return status == 1 && strstr(output, "No chain/target/match by that name");
+    }
     run(tool, "-w", "2", "-t", type, "-D", hook, "-j", name);
     return run(tool, "-w", "2", "-t", type, "-F", name) &&
            run(tool, "-w", "2", "-t", type, "-X", name);
@@ -57,9 +102,9 @@ bool remove_chains(const char *suffix) {
     for (int i = 0; i < 2; ++i) {
         if (i && !cfg.ipv6) break;
         const char *tool = i ? IPT6 : IPT;
-        if (!i || cfg.ipv6_nat)
+        if (!i || cfg.ip6.nat)
             clean &= chain_remove(tool, "nat", "PREROUTING", suffix);
-        if (!i || cfg.ipv6_filter)
+        if (!i || cfg.ip6.filter)
             clean &= chain_remove(tool, "filter", "FORWARD", suffix);
     }
     return clean;
@@ -114,19 +159,19 @@ static bool remove_rules(const char *family, const char *id, bool returning) {
     return clean;
 }
 
-static bool remove_owned(bool ipv6) {
+static bool remove_owned(struct ip6_tables ip6) {
     bool clean = true;
     for (int i = 0; i < 2; ++i) {
         const char *family = families[i];
         const char *tool = i ? IPT6 : IPT;
         clean &= remove_rules(family, table, false);
         clean &= remove_rules(family, replies, true);
-        if (!i || (ipv6 && cfg.ipv6_nat)) {
+        if (!i || ip6.nat) {
             clean &= chain_remove(tool, "nat", "OUTPUT", "D");
             clean &= chain_remove(tool, "nat", "PREROUTING", "W");
             clean &= chain_remove(tool, "nat", "PREROUTING", "U");
         }
-        if (!i || (ipv6 && cfg.ipv6_filter)) {
+        if (!i || ip6.filter) {
             clean &= chain_remove(tool, "filter", "FORWARD", "W");
             clean &= chain_remove(tool, "filter", "FORWARD", "U");
         }
@@ -141,7 +186,10 @@ static bool remove_owned(bool ipv6) {
 
 bool cleanup_network(void) {
     if (!owned) return true;
-    if (remove_owned(cfg.ipv6) && !unlink("active")) return true;
+    if (remove_owned(cfg.ip6) && !unlink("active")) {
+        owned = false;
+        return true;
+    }
 #ifdef __ANDROID__
     __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, "Routing cleanup incomplete");
 #endif
@@ -160,8 +208,14 @@ static bool reserved_priority(const char *rules) {
     return false;
 }
 
+// Keep the one-byte journal prefix and boot ID compatible with legacy 4/6 markers.
+// Never use a new session's table selection to clean up a previous session.
+static char journal_mode(struct ip6_tables ip6) {
+    if (ip6.nat) return ip6.filter ? '6' : 'N';
+    return ip6.filter ? 'F' : '4';
+}
+
 // Kernel rules and tc filters do not survive a reboot. The global setting does.
-// Preserve the previous session's family selection even if the UI has changed.
 static bool recover_previous(const char *boot) {
     char previous[38] = {0};
     int marker = open("active", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
@@ -169,11 +223,17 @@ static bool recover_previous(const char *boot) {
     if (marker >= 0) {
         ssize_t n = read(marker, previous, sizeof(previous)-1);
         close(marker);
-        if (n < 0) return false;
+        if ((n != 1 && n != 37) || !previous[0] || !strchr("46NF", previous[0])) return false;
         if (n == 37 && *boot && strcmp(previous+1, boot)) {
             unlink("tc-wifi");
             unlink("tc-usb");
-        } else if (!remove_owned(previous[0] != '4')) return false;
+        } else {
+            struct ip6_tables ip6 = {
+                .nat = previous[0] == '6' || previous[0] == 'N',
+                .filter = previous[0] == '6' || previous[0] == 'F',
+            };
+            if (!remove_owned(ip6)) return false;
+        }
         if (unlink("active")) return false;
     }
     recover_sharing();
@@ -199,28 +259,10 @@ static bool claim(uid_t uid) {
         if (read(bootfd, boot, 36) != 36) boot[0] = 0;
         close(bootfd);
     }
-    cfg.ipv6_nat = false;
-    cfg.ipv6_filter = false;
-    enum table_probe_result nat = probe_table(IPT6, "nat");
-    enum table_probe_result filter = probe_table(IPT6, "filter");
-    if (cfg.ipv6 && (nat == TABLE_ERROR || filter == TABLE_ERROR)) return false;
-    cfg.ipv6_nat = nat == TABLE_AVAILABLE;
-    cfg.ipv6_filter = filter == TABLE_AVAILABLE;
-#ifdef __ANDROID__
-    if (cfg.ipv6) {
-        if (!cfg.ipv6_nat)
-            __android_log_print(ANDROID_LOG_WARN, LOG_TAG,
-                                "IPv6 nat table unavailable, using TUN DNS hijacking");
-        if (!cfg.ipv6_filter)
-            __android_log_print(ANDROID_LOG_WARN, LOG_TAG,
-                                "IPv6 filter table unavailable, IPv6 tethering disabled");
-    }
-#endif
-
     if (!recover_previous(boot)) return false;
 
     for (int i = 0; i < 2; ++i) {
-        char output[65536], match[48];
+        char output[65536];
         if (!capture(output, IP, families[i], "rule", "list") ||
             strlen(output) == sizeof(output)-1) return false;
         if (reserved_priority(output)) goto conflict;
@@ -229,18 +271,12 @@ static bool claim(uid_t uid) {
             if (!capture(output, IP, families[i], "rule", "list", "table", id)) return false;
             if (output[0] || !empty_table(families[i], id)) goto conflict;
         }
-        if (i && !cfg.ipv6) continue;
-        for (int filter = 0; filter < 2; ++filter) {
-            if (i && !(filter ? cfg.ipv6_filter : cfg.ipv6_nat)) continue;
-            if (!capture(output, i ? IPT6 : IPT, "-w", "2", "-t", filter ? "filter" : "nat", "-S")) return false;
-            snprintf(match, sizeof(match), "-N %s", prefix);
-            if (strlen(output) == sizeof(output)-1) return false;
-            if (strstr(output, match)) goto conflict;
-        }
     }
+    if (!check_firewall()) return false;
     int marker = open("active-new", O_CREAT | O_TRUNC | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (marker < 0) return false;
-    bool saved = send_full(marker, cfg.ipv6 ? "6" : "4", 1) &&
+    char mode = journal_mode(cfg.ip6);
+    bool saved = send_full(marker, &mode, 1) &&
                  send_full(marker, boot, strlen(boot)) && !fsync(marker);
     close(marker);
     if (!saved || rename("active-new", "active")) return false;
@@ -282,8 +318,8 @@ bool prepare_network(uid_t uid) {
 }
 
 static bool dns_output(bool v6) {
-    // IPv6 DNS is hijacked by the TUN listener when the kernel has no nat table.
-    if (!cfg.dns || !cfg.count || (v6 && (!cfg.ipv6 || !cfg.ipv6_nat))) return true;
+    // Without NAT only DNS that reaches the TUN listener can be intercepted.
+    if (!cfg.dns || !cfg.count || (v6 && (!cfg.ipv6 || !cfg.ip6.nat))) return true;
     // Two rules per interval, including 10-digit UIDs and the IPv6 destination.
     size_t size = 512 + cfg.count * 2 * 160;
     char *rules = malloc(size);

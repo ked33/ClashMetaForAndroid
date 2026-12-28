@@ -145,6 +145,7 @@ internal class RootSession(private val service: Service, private val store: Serv
         val input = DataInputStream(socket.inputStream)
         val output = DataOutputStream(socket.outputStream.buffered())
         val ipv6 = store.allowIpv6
+        val dnsHijacking = store.dnsHijacking
         val stack = store.tunStackMode
         val congestion = store.congestion.id
         val apps = store.accessControlPackages.mapNotNull {
@@ -168,7 +169,7 @@ internal class RootSession(private val service: Service, private val store: Serv
         try {
             socket.soTimeout = 15000
             output.writeInt((if (ipv6) 1 else 0) or (if (store.bypassPrivateNetwork) 2 else 0)
-                or (if (store.dnsHijacking) 4 else 0))
+                or (if (dnsHijacking) 4 else 0))
             output.writeInt(ranges.size)
             for (range in ranges) {
                 output.writeInt(range.first)
@@ -190,14 +191,8 @@ internal class RootSession(private val service: Service, private val store: Serv
             Clash.startTun(
                 fd, stack, congestion,
                 if (ipv6) "172.19.0.1/30,fdfe:dcba:9876::1/126" else "172.19.0.1/30",
-                if (ipv6) "172.19.0.2,fdfe:dcba:9876::2" else "172.19.0.2",
-                if (store.dnsHijacking) {
-                    "0.0.0.0" + if (ipv6) ",::" else ""
-                } else if (ipv6) {
-                    "172.19.0.2,fdfe:dcba:9876::2"
-                } else {
-                    "172.19.0.2"
-                },
+                rootDnsAddresses(ipv6, hijack = false),
+                rootDnsAddresses(ipv6, hijack = dnsHijacking),
                 markSocket = null,
                 querySocketUid = uidLookup::query,
             )
