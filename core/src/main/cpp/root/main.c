@@ -180,8 +180,49 @@ static bool read_policy(int fd, uint8_t *mask, char *iface) {
     return true;
 }
 
-static void serve(int fd, int monitor, uint8_t mask) {
-    struct pollfd fds[] = {{fd, POLLIN, 0}, {monitor, POLLIN, 0}};
+struct status_icon {
+    int fd;
+    pid_t pid;
+    int status;
+};
+
+// The parent owns the only writer. All network descriptors and the writer
+// are close-on-exec, so ART only inherits the read end as its standard input.
+static void start_status_icon(struct status_icon *icon, const char *const args[]) {
+    int lifetime[2];
+    if (pipe2(lifetime, O_CLOEXEC)) return;
+    pid_t pid = fork();
+    if (pid == 0) {
+        int devnull = open("/dev/null", O_WRONLY | O_CLOEXEC);
+        if (devnull < 0 || dup2(lifetime[0], STDIN_FILENO) < 0 ||
+            dup2(devnull, STDOUT_FILENO) < 0 || dup2(devnull, STDERR_FILENO) < 0) _exit(127);
+        execv(args[0], (char *const *)args);
+        _exit(127);
+    }
+    close(lifetime[0]);
+    if (pid < 0) {
+        close(lifetime[1]);
+        return;
+    }
+    icon->pid = pid;
+    icon->fd = lifetime[1];
+}
+
+static void reap_status_icon(struct status_icon *icon, int timeout_ms) {
+    int64_t deadline = now_ms() + timeout_ms;
+    while (icon->pid > 0) {
+        pid_t result = waitpid(icon->pid, &icon->status, WNOHANG);
+        if (result > 0 || (result < 0 && errno != EINTR)) {
+            icon->pid = 0;
+            break;
+        }
+        if (now_ms() >= deadline) break;
+        usleep(5000);
+    }
+}
+
+static void serve(int fd, int monitor, uint8_t mask, struct status_icon *icon) {
+    struct pollfd fds[] = {{fd, POLLIN, 0}, {monitor, POLLIN, 0}, {icon->fd, 0, 0}};
     int64_t next = 0;
     int retries = 0;
     if (!update_sharing(fd, mask)) return;
@@ -192,7 +233,13 @@ static void serve(int fd, int monitor, uint8_t mask) {
             next = retries-- > 0 ? now_ms() + 1200 : 0;
             continue;
         }
-        if (poll(fds, 2, (int)wait) < 0) break;
+        if (poll(fds, 3, (int)wait) < 0) break;
+        if (fds[2].revents) {
+            // A ROM may reject the status-bar API. Keep routing independently.
+            __android_log_print(ANDROID_LOG_WARN, LOG_TAG, "Root status icon unavailable");
+            fds[2].fd = -1;
+            reap_status_icon(icon, 25);
+        }
         if (fds[0].revents) {
             char iface[IFNAMSIZ];
             uint8_t updated;
@@ -212,7 +259,7 @@ static void serve(int fd, int monitor, uint8_t mask) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 3 || geteuid() != 0) return 1;
+    if ((argc != 3 && argc != 5) || geteuid() != 0) return 1;
     char *end;
     unsigned long uid = strtoul(argv[2], &end, 10);
     if (*end || uid < 10000 || uid > INT32_MAX) return 1;
@@ -232,6 +279,12 @@ int main(int argc, char **argv) {
         return 1;
     }
     int monitor = watch_links();
+    struct status_icon icon = {.fd = -1};
+    const char *icon_args[] = {
+        "/system/bin/env", argv[3], "/system/bin/app_process", "/system/bin",
+        "--nice-name=cmfa-root-status", "com.github.kr328.clash.service.root.RootStatusIcon",
+        argc == 5 ? argv[4] : NULL, argv[2], NULL, NULL
+    };
     pthread_t thread;
     uint8_t mask;
     char iface[IFNAMSIZ];
@@ -246,7 +299,12 @@ int main(int argc, char **argv) {
     stage = "routing policy";
     if (!activate_routes() || !update_dns_retry(iface) || !send_full(fd, "R", 1)) goto cleanup;
     stage = NULL;
-    serve(fd, monitor, mask);
+    if (argc == 5 && !strncmp(argv[3], "CLASSPATH=/", 11)) {
+        start_status_icon(&icon, icon_args);
+        if (icon.fd < 0) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, "Cannot start Root status icon");
+    }
+    serve(fd, monitor, mask, &icon);
+    if (icon.fd >= 0) close(icon.fd);
 cleanup:
     if (stage) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, "Failed during %s", stage);
     if (monitor >= 0) close(monitor);
@@ -254,6 +312,14 @@ cleanup:
     restored &= cleanup_network();
     close(tun);
     close(fd);
+    // Keep the per-UID session lock during removal, but never block network rollback.
+    reap_status_icon(&icon, 500);
+    if (WIFSIGNALED(icon.status)) {
+        // A killed client cannot run its finally block. Retry removal once.
+        icon_args[sizeof(icon_args) / sizeof(icon_args[0]) - 2] = "remove";
+        if (execute(NULL, 0, NULL, icon_args) != 0)
+            __android_log_print(ANDROID_LOG_WARN, LOG_TAG, "Cannot remove Root status icon");
+    }
     if (!restored) return 2;
     return stage ? 1 : 0;
 }

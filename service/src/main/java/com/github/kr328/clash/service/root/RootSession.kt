@@ -79,9 +79,16 @@ internal class RootSession(private val service: Service, private val store: Serv
         val address = "cmfa-${UUID.randomUUID()}"
         val binary = File(service.applicationInfo.nativeLibraryDir, "libcmfa_root.so")
         check(binary.canExecute() && !binary.path.contains('\'')) { failed }
+        // Only the installed base APK may supply code to the optional status-bar client.
+        val apk = service.applicationInfo.sourceDir.orEmpty()
+        val pkg = service.packageName
+        val iconArgs = if (apk.startsWith('/') && apk.endsWith(".apk") &&
+            ':' !in apk && '\'' !in apk && pkg.matches(Regex("[A-Za-z0-9_.]+"))) {
+            " 'CLASSPATH=$apk' '$pkg'"
+        } else ""
         LocalServerSocket(address).use { listener ->
             val process = try {
-                ProcessBuilder("su", "-c", "exec '${binary.path}' $address ${Process.myUid()}")
+                ProcessBuilder("su", "-c", "exec '${binary.path}' $address ${Process.myUid()}$iconArgs")
                     .redirectErrorStream(true).start()
             } catch (e: Exception) {
                 throw IllegalStateException(denied, e)
