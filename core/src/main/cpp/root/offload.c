@@ -41,6 +41,14 @@ static int get_index(int fd, const char *name) {
     return ioctl(fd, SIOCGIFINDEX, &req) ? -1 : req.ifr_ifindex;
 }
 
+int link_index(const char *iface) {
+    int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return 0;
+    int index = get_index(fd, iface);
+    close(fd);
+    return index;
+}
+
 static int open_program(const struct filter *f) {
     char path[320];
     const char *base = f->name;
@@ -64,6 +72,7 @@ static int open_program(const struct filter *f) {
 }
 
 static bool parse_filter(struct nlmsghdr *h, struct snapshot *out, const char *iface) {
+    if (h->nlmsg_len < NLMSG_LENGTH(sizeof(struct tcmsg))) return false;
     struct tcmsg *t = NLMSG_DATA(h);
     int size = (int)h->nlmsg_len - NLMSG_LENGTH(sizeof(*t));
     bool bpf = false;
@@ -72,8 +81,10 @@ static bool parse_filter(struct nlmsghdr *h, struct snapshot *out, const char *i
         if (a->rta_type == TCA_KIND && RTA_PAYLOAD(a) >= 4 && !memcmp(RTA_DATA(a), "bpf", 4)) bpf = true;
         if ((a->rta_type & NLA_TYPE_MASK) == TCA_OPTIONS) opts = a;
     }
-    if (!bpf || !opts) return true;
+    if (!bpf) return true;
+    if (!opts) return false;
     struct filter f = {.tc = *t};
+    uint32_t flags = 0;
     strcpy(f.iface, iface);
     size = RTA_PAYLOAD(opts);
     for (struct rtattr *a = RTA_DATA(opts); RTA_OK(a, size); a = RTA_NEXT(a, size)) {
@@ -82,8 +93,15 @@ static bool parse_filter(struct nlmsghdr *h, struct snapshot *out, const char *i
             f.name[sizeof(f.name)-1] = 0;
         }
         if (a->rta_type == TCA_BPF_ID && RTA_PAYLOAD(a) == 4) memcpy(&f.id, RTA_DATA(a), 4);
+        if (a->rta_type == TCA_BPF_FLAGS && RTA_PAYLOAD(a) == 4) memcpy(&flags, RTA_DATA(a), 4);
     }
-    if (!strstr(f.name, "tether_upstream")) return true;
+    uint32_t info = f.tc.tcm_info;
+    bool v6 = info == ((1U << 16) | htons(ETH_P_IPV6));
+    bool v4 = info == ((2U << 16) | htons(ETH_P_IP));
+    if (!v4 && !v6) return !strstr(f.name, "tether_upstream");
+    // Unknown filters in Android's tethering slots are not safe to modify.
+    if (flags != TCA_BPF_FLAG_ACT_DIRECT || !f.id ||
+        !strstr(f.name, v6 ? "_tether_upstream6_" : "_tether_upstream4_")) return false;
     if (out->count == 2) return false;
     out->filters[out->count++] = f;
     return true;
@@ -108,7 +126,11 @@ static bool inspect(int fd, const char *iface, struct snapshot *out) {
         if (n <= 0) return false;
         for (struct nlmsghdr *h = (void *)buf; NLMSG_OK(h,n); h = NLMSG_NEXT(h,n)) {
             if (h->nlmsg_flags & NLM_F_DUMP_INTR) return false;
-            if (h->nlmsg_type == NLMSG_DONE) return true;
+            if (h->nlmsg_type == NLMSG_DONE) {
+                int error = 0;
+                if (h->nlmsg_len >= NLMSG_LENGTH(sizeof(error))) memcpy(&error, NLMSG_DATA(h), sizeof(error));
+                return !error;
+            }
             if (h->nlmsg_type == NLMSG_ERROR) {
                 int err = ((struct nlmsgerr *)NLMSG_DATA(h))->error;
                 return err == -ENOENT;
@@ -197,6 +219,10 @@ bool resume_offload(int type) {
     struct snapshot saved = {0};
     if (!load(type, &saved)) return false;
     if (!saved.count) return true;
+    struct filter *first = &saved.filters[0];
+    int present = still_tethered(first->iface, first->tc.tcm_ifindex, type);
+    if (present < 0) return false;
+    if (!present) return !unlink(journals[type]);
     int fd = open_netlink();
     if (fd < 0) return false;
     bool ok = true;
@@ -215,6 +241,5 @@ bool resume_offload(int type) {
         close(program);
     }
     close(fd);
-    if (ok) unlink(journals[type]);
-    return ok;
+    return ok && !unlink(journals[type]);
 }

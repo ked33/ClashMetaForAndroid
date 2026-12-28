@@ -1,5 +1,7 @@
 #include "root.h"
+#ifdef __ANDROID__
 #include <android/log.h>
+#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -24,21 +26,25 @@ bool restore(bool v6, const char *data) {
     return execute(NULL, 0, data, (const char *const[]){cmd, "-w", "2", "--noflush", NULL}) == 0;
 }
 
-static void chain_remove(const char *tool, const char *type, const char *hook, const char *suffix) {
+static bool chain_remove(const char *tool, const char *type, const char *hook, const char *suffix) {
     char name[32];
     snprintf(name, sizeof(name), "%s%s", prefix, suffix);
-    if (!run(tool, "-w", "2", "-t", type, "-S", name)) return;
+    int status = execute(NULL, 0, NULL, (const char *const[]){tool, "-w", "2", "-t", type, "-S", name, NULL});
+    if (status != 0) return status == 1; // chain absent
     run(tool, "-w", "2", "-t", type, "-D", hook, "-j", name);
-    run(tool, "-w", "2", "-t", type, "-F", name);
-    run(tool, "-w", "2", "-t", type, "-X", name);
+    return run(tool, "-w", "2", "-t", type, "-F", name) &&
+           run(tool, "-w", "2", "-t", type, "-X", name);
 }
 
-void remove_chains(const char *suffix) {
+bool remove_chains(const char *suffix) {
+    bool clean = true;
     for (int i = 0; i < 2; ++i) {
+        if (i && !cfg.ipv6) break;
         const char *tool = i ? IPT6 : IPT;
-        chain_remove(tool, "nat", "PREROUTING", suffix);
-        chain_remove(tool, "filter", "FORWARD", suffix);
+        clean &= chain_remove(tool, "nat", "PREROUTING", suffix);
+        clean &= chain_remove(tool, "filter", "FORWARD", suffix);
     }
+    return clean;
 }
 
 bool client_rule(bool add, bool v6, const char *iface) {
@@ -46,37 +52,67 @@ bool client_rule(bool add, bool v6, const char *iface) {
                "pref", CLIENT_PRIORITY, "iif", iface, "table", table);
 }
 
+static bool empty_table(const char *family, const char *id) {
+    char output[64] = {0};
+    int rc = execute(output, sizeof(output), NULL,
+                     (const char *const[]){IP, family, "route", "show", "table", id, NULL});
+    // iproute2 returns 2 when the kernel has not allocated the FIB table yet.
+    return (rc == 0 || rc == 2) && !output[0];
+}
+
+static bool run_batch(const char *family, const char *batch) {
+    return !execute(NULL, 0, batch, (const char *const[]){IP, family, "-force", "-batch", "-", NULL});
+}
+
+// Android 12's ip rule flush does not apply selectors. Delete only our own
+// priorities and table IDs, including detached iif rules after a link vanishes.
+static bool remove_rules(const char *family, const char *id, bool returning) {
+    size_t cap = (MAX_RANGES + 8) * 128;
+    char *rules = malloc(cap);
+    if (!rules) return false;
+    const char *const list[] = {IP, family, "rule", "list", "table", id, NULL};
+    bool clean = execute(rules, cap, NULL, list) == 0 && strlen(rules) < cap - 1;
+    size_t used = 0;
+    char *line, *rest = rules;
+    char batch[8192];
+    while (clean && (line = strsep(&rest, "\n"))) {
+        char priority[12], target[16];
+        char *lookup = strstr(line, "lookup ");
+        if (!lookup || sscanf(line, "%11[0-9]:", priority) != 1 ||
+            sscanf(lookup, "lookup %15s", target) != 1 || strcmp(target, id)) continue;
+        if (returning ? strcmp(priority, RETURN_PRIORITY) :
+            (strcmp(priority, LOCAL_PRIORITY) && strcmp(priority, CLIENT_PRIORITY) &&
+             strcmp(priority, PORTAL_PRIORITY))) continue;
+        used += snprintf(batch + used, sizeof(batch)-used, "rule del pref %s table %s\n", priority, id);
+        if (sizeof(batch) - used < 64) {
+            clean = run_batch(family, batch);
+            used = 0;
+        }
+    }
+    if (clean && used) clean = run_batch(family, batch);
+    // A partial deletion must never clear the journal.
+    if (clean) clean = execute(rules, cap, NULL, list) == 0 && !rules[0];
+    free(rules);
+    return clean;
+}
+
 static bool remove_owned(void) {
     bool clean = true;
     for (int i = 0; i < 2; ++i) {
         const char *family = families[i];
         const char *tool = i ? IPT6 : IPT;
-        char rules[65536];
-        if (!capture(rules, IP, family, "rule", "list")) return false;
-        char batch[65536];
-        size_t used = 0;
-        char *line, *rest = rules;
-        while ((line = strsep(&rest, "\n"))) {
-            char priority[12], target[16];
-            char *lookup = strstr(line, "lookup ");
-            if (!lookup || sscanf(line, "%11[0-9]:", priority) != 1 ||
-                sscanf(lookup, "lookup %15s", target) != 1) continue;
-            if (!strcmp(target, table)) {
-                if (strcmp(priority, LOCAL_PRIORITY) && strcmp(priority, CLIENT_PRIORITY) &&
-                    strcmp(priority, PORTAL_PRIORITY)) continue;
-            } else if (strcmp(target, replies) || strcmp(priority, RETURN_PRIORITY)) continue;
-            int n = snprintf(batch + used, sizeof(batch)-used, "rule del pref %s table %s\n", priority, target);
-            if (n < 0 || (size_t)n >= sizeof(batch)-used) return false;
-            used += n;
+        clean &= remove_rules(family, table, false);
+        clean &= remove_rules(family, replies, true);
+        clean &= chain_remove(tool, "nat", "OUTPUT", "D");
+        clean &= chain_remove(tool, "nat", "PREROUTING", "W");
+        clean &= chain_remove(tool, "nat", "PREROUTING", "U");
+        clean &= chain_remove(tool, "filter", "FORWARD", "W");
+        clean &= chain_remove(tool, "filter", "FORWARD", "U");
+        for (int r = 0; r < 2; ++r) {
+            const char *id = r ? replies : table;
+            if (!empty_table(family, id))
+                clean &= run(IP, family, "route", "flush", "table", id) && empty_table(family, id);
         }
-        if (used && execute(NULL, 0, batch, (const char *const[]){IP, family, "-force", "-batch", "-", NULL})) clean = false;
-        chain_remove(tool, "nat", "OUTPUT", "D");
-        chain_remove(tool, "nat", "PREROUTING", "W");
-        chain_remove(tool, "nat", "PREROUTING", "U");
-        chain_remove(tool, "filter", "FORWARD", "W");
-        chain_remove(tool, "filter", "FORWARD", "U");
-        run(IP, family, "route", "flush", "table", table);
-        run(IP, family, "route", "flush", "table", replies);
     }
     return clean;
 }
@@ -84,7 +120,9 @@ static bool remove_owned(void) {
 void cleanup_network(void) {
     if (!owned) return;
     if (remove_owned()) unlink("active");
+#ifdef __ANDROID__
     else __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, "Routing cleanup incomplete");
+#endif
 }
 
 static bool claim(uid_t uid) {
@@ -108,18 +146,14 @@ static bool claim(uid_t uid) {
         char output[65536], match[48];
         for (int r = 0; r < 2; ++r) {
             const char *id = r ? replies : table;
-            output[0] = 0;
-            capture(output, IP, families[i], "route", "show", "table", id);
-            if (output[0]) return false;
-            if (!capture(output, IP, families[i], "rule", "list")) return false;
-            snprintf(match, sizeof(match), "lookup %s", id);
-            if (strstr(output, match)) return false;
+            if (!empty_table(families[i], id) ||
+                !capture(output, IP, families[i], "rule", "list", "table", id) || output[0]) return false;
         }
         for (int filter = 0; filter < 2; ++filter) {
             if (i && !cfg.ipv6 && !filter) continue;
             if (!capture(output, i ? IPT6 : IPT, "-w", "2", "-t", filter ? "filter" : "nat", "-S")) return false;
             snprintf(match, sizeof(match), "-N %s", prefix);
-            if (strstr(output, match)) return false;
+            if (strlen(output) == sizeof(output)-1 || strstr(output, match)) return false;
         }
     }
     int marker = open("active", O_CREAT | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0600);
@@ -161,7 +195,8 @@ bool prepare_network(uid_t uid) {
 
 static bool dns_output(bool v6) {
     if (!cfg.dns || !cfg.count || (v6 && !cfg.ipv6)) return true;
-    size_t size = 512 + cfg.count * 240;
+    // Two rules per interval, including 10-digit UIDs and the IPv6 destination.
+    size_t size = 512 + cfg.count * 2 * 160;
     char *rules = malloc(size);
     if (!rules) return false;
     int n = snprintf(rules, size, "*nat\n:%sD - [0:0]\n", prefix);

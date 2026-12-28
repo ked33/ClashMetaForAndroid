@@ -25,6 +25,7 @@ bool read_full(int fd, void *dst, size_t size) {
     char *p = dst;
     while (size) {
         ssize_t n = read(fd, p, size);
+        if (n < 0 && errno == EINTR && !interrupted) continue;
         if (n <= 0) return false;
         p += n;
         size -= n;
@@ -36,6 +37,7 @@ bool send_full(int fd, const void *src, size_t size) {
     const char *p = src;
     while (size) {
         ssize_t n = write(fd, p, size);
+        if (n < 0 && errno == EINTR) continue;
         if (n <= 0) return false;
         p += n;
         size -= n;
@@ -45,11 +47,12 @@ bool send_full(int fd, const void *src, size_t size) {
 
 // Run only the fixed Android tools selected by the helper. No shell or client commands.
 int execute(char *out, size_t cap, const char *input, const char *const argv[]) {
+    if (out && (!cap || input)) return -1;
     int pipefd[2];
     if (pipe2(pipefd, O_CLOEXEC)) return -1;
     pid_t pid = fork();
     if (pid == 0) {
-        int devnull = open("/dev/null", O_RDWR);
+        int devnull = open("/dev/null", O_RDWR | O_CLOEXEC);
         dup2(input ? pipefd[0] : devnull, STDIN_FILENO);
         dup2(out ? pipefd[1] : devnull, STDOUT_FILENO);
         dup2(devnull, STDERR_FILENO);

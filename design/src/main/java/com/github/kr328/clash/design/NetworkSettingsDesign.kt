@@ -42,6 +42,7 @@ class NetworkSettingsDesign(
             '2' -> R.string.sharing_active
             '3' -> R.string.sharing_failed
             '4' -> R.string.sharing_offload
+            '5' -> R.string.sharing_restore_failed
             else -> R.string.sharing_summary
         })
         wifi?.summary = description(states.getOrNull(0))

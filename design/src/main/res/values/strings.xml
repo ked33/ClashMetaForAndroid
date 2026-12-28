@@ -410,4 +410,5 @@
     <string name="sharing_active">Routing tethered devices through Clash</string>
     <string name="sharing_failed">Not proxied. Android tethering is active without Clash.</string>
     <string name="sharing_offload">Not proxied. Tethering acceleration is still active. Restart system tethering to retry.</string>
+    <string name="sharing_restore_failed">Could not fully restore tethering. Restart Root mode to retry cleanup.</string>
 </resources>

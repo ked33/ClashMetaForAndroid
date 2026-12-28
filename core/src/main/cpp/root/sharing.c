@@ -1,5 +1,4 @@
 #include "root.h"
-#include <android/log.h>
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <errno.h>
@@ -18,7 +17,7 @@
 #define HW_JOURNAL "hardware"
 #define MAX_ADDR 12
 
-enum { OFF, WAITING, ACTIVE, FAILED, ACCELERATED };
+enum { OFF, WAITING, ACTIVE, FAILED, ACCELERATED, RESTORE_FAILED };
 static const char *suffix[] = {"W", "U"};
 struct downstream {
     char name[IFNAMSIZ];
@@ -27,17 +26,9 @@ struct downstream {
     char cidr[MAX_ADDR][64];
 };
 static struct downstream active[2];
+static unsigned installed_routes[2], installed_rules[2];
+static bool rolling_back[2];
 static bool waiting_restart;
-
-static int link_index(const char *iface) {
-    int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-    if (fd < 0) return 0;
-    struct ifreq req = {0};
-    snprintf(req.ifr_name, sizeof(req.ifr_name), "%s", iface);
-    int index = ioctl(fd, SIOCGIFINDEX, &req) ? 0 : req.ifr_ifindex;
-    close(fd);
-    return index;
-}
 
 int watch_links(void) {
     int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC | SOCK_NONBLOCK, NETLINK_ROUTE);
@@ -75,28 +66,29 @@ static bool hw_value(char *s, size_t cap) {
 static bool pause_hardware(void) {
     char old[32];
     if (!hw_value(old, sizeof(old)) || !strcmp(old, "1")) return false;
-    int fd = open(HW_JOURNAL, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (access(HW_JOURNAL, F_OK) == 0) return false;
+    int fd = open("hw-new", O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (fd < 0) return false;
     bool saved = send_full(fd, old, strlen(old)) && !fsync(fd);
     close(fd);
-    if (!saved) { unlink(HW_JOURNAL); return false; }
+    if (!saved || rename("hw-new", HW_JOURNAL)) return false;
     return run(SETTINGS, "put", "global", HW_KEY, "1") &&
            hw_value(old, sizeof(old)) && !strcmp(old, "1");
 }
 
-static void resume_hardware(void) {
+static bool resume_hardware(void) {
     int fd = open(HW_JOURNAL, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-    if (fd < 0) return;
+    if (fd < 0) return errno == ENOENT;
     char old[32] = {0}, current[32];
     ssize_t n = read(fd, old, sizeof(old)-1);
     close(fd);
-    if (n <= 0 || !hw_value(current, sizeof(current))) return;
+    if (n <= 0 || !hw_value(current, sizeof(current))) return false;
     if (!strcmp(current, "1")) {
         bool ok = !strcmp(old, "null") ? run(SETTINGS, "delete", "global", HW_KEY) :
             !strcmp(old, "0") && run(SETTINGS, "put", "global", HW_KEY, "0");
-        if (!ok || !hw_value(current, sizeof(current)) || strcmp(old, current)) return;
+        if (!ok || !hw_value(current, sizeof(current)) || strcmp(old, current)) return false;
     }
-    unlink(HW_JOURNAL);
+    return !unlink(HW_JOURNAL);
 }
 
 void recover_sharing(void) {
@@ -135,14 +127,15 @@ static bool matches(const char *dump, const char *label, const char *name) {
 
 static bool discover(const char *dump, struct downstream devices[2], bool *any) {
     const char *p = strstr(dump, "Tether state:");
-    if (!p) return false;
+    if (!p || !strstr(p, "Upstream wanted:")) return false;
     while ((p = strchr(p, '\n'))) {
         ++p;
         while (*p == ' ') ++p;
         if (!strncmp(p, "Upstream wanted:", 16) || !strncmp(p, "Hardware offload:", 17)) break;
         char iface[IFNAMSIZ] = {0};
         int end = 0;
-        if (sscanf(p, "%15[a-zA-Z0-9_.-] - TetheredState - lastError = 0%n", iface, &end) != 1 || !end) continue;
+        if (sscanf(p, "%15[a-zA-Z0-9_.-] - TetheredState - lastError = 0%n", iface, &end) != 1 ||
+            !end || (p[end] && p[end] != '\r' && p[end] != '\n')) continue;
         *any = true;
         if (!isalnum((unsigned char)iface[0]) || !strcmp(iface, TUN_NAME) || !strcmp(iface, "lo")) continue;
         bool wifi = matches(dump, "tetherableWifiRegexs: ", iface);
@@ -154,6 +147,22 @@ static bool discover(const char *dump, struct downstream devices[2], bool *any) 
         d->index = link_index(iface);
     }
     return true;
+}
+
+static bool read_tethering(char *dump, size_t cap) {
+    return !execute(dump, cap, NULL, (const char *const[]){DUMPSYS, "-t", "3", "tethering", "--short", NULL});
+}
+
+// A former hotspot interface can keep its index when it becomes a Wi-Fi uplink.
+// Never put a tethering program back on it after that transition.
+int still_tethered(const char *iface, int index, int type) {
+    char dump[65536];
+    struct downstream devices[2] = {0};
+    bool any = false;
+    if (!read_tethering(dump, sizeof(dump)) || !discover(dump, devices, &any)) return -1;
+    if (devices[type].index < 0) return -1;
+    return devices[type].index == index && !strcmp(devices[type].name, iface) &&
+           !strstr(dump, "Current upstream interface(s): null");
 }
 
 static bool addresses(struct downstream *d) {
@@ -199,6 +208,7 @@ static bool firewall(const struct downstream *d, int type, bool v6) {
         "-I FORWARD 1 -j %s\nCOMMIT\n",
         chain, chain, d->name, chain, d->name, chain);
     if (!restore(v6, rules)) return false;
+    if (!cfg.dns) return true;
     // DNAT also catches Android's gateway DNS, which would otherwise be delivered locally.
     snprintf(rules, sizeof(rules),
         "*nat\n:%s - [0:0]\n"
@@ -209,61 +219,79 @@ static bool firewall(const struct downstream *d, int type, bool v6) {
     return restore(v6, rules);
 }
 
-static void detach(int type) {
+static bool detach(int type) {
     struct downstream *d = &active[type];
-    if (!d->name[0]) return;
-    for (int i = 0; i < 2; ++i) client_rule(false, i, d->name);
-    remove_chains(suffix[type]);
-    for (unsigned i = 0; i < d->count; ++i)
-        run(IP, strchr(d->cidr[i], ':') ? "-6" : "-4", "route", "del", d->cidr[i], "dev", d->name, "table", replies);
-    resume_offload(type);
-    memset(d, 0, sizeof(*d));
+    if (!d->name[0]) return resume_offload(type);
+    for (int i = 0; i < 2; ++i) {
+        if ((installed_rules[type] & (1U << i)) && client_rule(false, i, d->name))
+            installed_rules[type] &= ~(1U << i);
+    }
+    bool clean = remove_chains(suffix[type]);
+    for (unsigned i = 0; i < d->count; ++i) {
+        if (!(installed_routes[type] & (1U << i))) continue;
+        if (link_index(d->name) != d->index ||
+            run(IP, strchr(d->cidr[i], ':') ? "-6" : "-4", "route", "del", d->cidr[i],
+                "dev", d->name, "table", replies)) installed_routes[type] &= ~(1U << i);
+    }
+    clean &= resume_offload(type);
+    rolling_back[type] = !clean || installed_rules[type] || installed_routes[type];
+    if (!rolling_back[type]) memset(d, 0, sizeof(*d));
+    return !rolling_back[type];
 }
 
 static int attach(struct downstream *d, int type) {
-    if (!d->name[0]) { detach(type); return WAITING; }
-    if (!addresses(d)) { detach(type); return FAILED; }
-    if (memcmp(d, &active[type], sizeof(*d))) {
-        detach(type);
+    if (!d->name[0]) return detach(type) ? WAITING : RESTORE_FAILED;
+    if (!addresses(d)) return detach(type) ? FAILED : RESTORE_FAILED;
+    if (rolling_back[type] || memcmp(d, &active[type], sizeof(*d))) {
+        if (!detach(type)) return RESTORE_FAILED;
         active[type] = *d;
         for (unsigned j = 0; j < d->count; ++j) {
             if (!run(IP, strchr(d->cidr[j], ':') ? "-6" : "-4", "route", "add", d->cidr[j],
                      "dev", d->name, "table", replies)) goto fail;
+            installed_routes[type] |= 1U << j;
         }
-        if (!firewall(d, type, false) || !firewall(d, type, true) ||
-            !client_rule(true, false, d->name) || !client_rule(true, true, d->name)) goto fail;
+        if (!firewall(d, type, false) || !firewall(d, type, true)) goto fail;
+        for (int i = 0; i < 2; ++i) {
+            if (!client_rule(true, i, d->name)) goto fail;
+            installed_rules[type] |= 1U << i;
+        }
     }
     if (!pause_offload(d->name, type)) {
-        detach(type);
-        return ACCELERATED;
+        return detach(type) ? ACCELERATED : RESTORE_FAILED;
     }
     return ACTIVE;
 fail:
-    detach(type);
-    return FAILED;
+    return detach(type) ? FAILED : RESTORE_FAILED;
 }
 
 bool update_sharing(int fd, int mask) {
     char states[2] = {'0', '0'};
-    if (!mask) stop_sharing();
-    else {
+    if (!mask) {
+        for (int i = 0; i < 2; ++i) if (!detach(i)) states[i] += RESTORE_FAILED;
+        if (!resume_hardware()) states[0] = states[1] = '0' + RESTORE_FAILED;
+        waiting_restart = false;
+    } else {
         struct downstream devices[2] = {0};
         bool any = false;
         char dump[65536];
-        bool ok = capture(dump, DUMPSYS, "-t", "3", "tethering") && discover(dump, devices, &any);
+        bool ok = read_tethering(dump, sizeof(dump)) && discover(dump, devices, &any);
+        const char *hardware = ok ? strstr(dump, "Hardware offload:") : NULL;
         if (ok && !any) waiting_restart = false;
-        bool hw = ok && strstr(dump, "Offload HALs started");
+        bool hw = hardware && strstr(hardware, "Offload HALs started");
         if (hw && ((mask & 1 && devices[0].name[0]) || (mask & 2 && devices[1].name[0]))) {
-            if (!waiting_restart && pause_hardware()) waiting_restart = true;
+            if (!waiting_restart) {
+                if (pause_hardware()) waiting_restart = true;
+                else resume_hardware();
+            }
         }
         // Settings can report 'disabled' before a running HAL actually stops.
-        bool safe = ok && !hw && !waiting_restart &&
-            (strstr(dump, "Offload HALs not started") || strstr(dump, "Offload disabled"));
+        bool safe = hardware && !hw && !waiting_restart &&
+            (strstr(hardware, "Offload HALs not started") || strstr(hardware, "Offload disabled"));
         for (int i = 0; i < 2; ++i) {
-            if (!(mask & (1 << i))) detach(i);
-            else if (!ok || (!safe && devices[i].name[0])) {
-                detach(i);
-                states[i] += ok ? ACCELERATED : FAILED;
+            if (!(mask & (1 << i))) {
+                if (!detach(i)) states[i] += RESTORE_FAILED;
+            } else if (!ok || (!safe && devices[i].name[0])) {
+                states[i] += detach(i) ? (ok ? ACCELERATED : FAILED) : RESTORE_FAILED;
             } else states[i] += attach(&devices[i], i);
         }
     }

@@ -43,7 +43,7 @@ func Start(fd int, stack, congestion, gateway, portal, dns string) (io.Closer, e
 		}
 		prefix, err := netip.ParsePrefix(gatewayStr)
 		if err != nil {
-			log.Errorln("TUN:", err)
+			log.Errorln("TUN: invalid gateway: %v", err)
 			return nil, err
 		}
 
@@ -69,8 +69,8 @@ func Start(fd int, stack, congestion, gateway, portal, dns string) (io.Closer, e
 		Stack:                tunStack,
 		CongestionController: controller(tunStack, congestion),
 		DNSHijack:            dnsHijack,
-		AutoRoute:            false, // had set route in TunService.kt
-		AutoDetectInterface:  false, // implements by VpnService::protect
+		AutoRoute:            false, // TunService or the root helper owns routing.
+		AutoDetectInterface:  false, // VpnService.protect or a UID exclusion handles outbound sockets.
 		Inet4Address:         prefix4,
 		Inet6Address:         prefix6,
 		MTU:                  9000, // private const val TUN_MTU = 9000 in TunService.kt
@@ -82,7 +82,7 @@ func Start(fd int, stack, congestion, gateway, portal, dns string) (io.Closer, e
 
 	listener, err := sing_tun.New(options, tunnel.Tunnel)
 	if err != nil {
-		log.Errorln("TUN:", err)
+		log.Errorln("TUN: listener setup failed: %v", err)
 		return nil, err
 	}
 

@@ -315,4 +315,5 @@
     <string name="sharing_active">正在通过 Clash 代理共享设备</string>
     <string name="sharing_failed">接管失败，当前使用系统共享，未经过代理。</string>
     <string name="sharing_offload">共享加速仍在运行，当前未代理。请重新开启系统共享后重试。</string>
+    <string name="sharing_restore_failed">共享设置未完全恢复，请重启 Root 模式以重试清理。</string>
 </resources>

@@ -166,7 +166,7 @@ internal class RootSession(private val service: Service, private val store: Serv
                 fd, stack, congestion,
                 if (ipv6) "172.19.0.1/30,fdfe:dcba:9876::1/126" else "172.19.0.1/30",
                 if (ipv6) "172.19.0.2,fdfe:dcba:9876::2" else "172.19.0.2",
-                if (store.dnsHijacking) "0.0.0.0" else "172.19.0.2",
+                if (store.dnsHijacking) "0.0.0.0" else if (ipv6) "172.19.0.2,fdfe:dcba:9876::2" else "172.19.0.2",
                 markSocket = null,
                 querySocketUid = uidLookup::query,
             )
@@ -187,9 +187,9 @@ internal class RootSession(private val service: Service, private val store: Serv
             }
             while (isActive) {
                 val wifi = input.read()
-                check(wifi in 48..52) { failed }
+                check(wifi in '0'.code..'5'.code) { failed }
                 val usb = input.read()
-                check(usb in 48..52) { failed }
+                check(usb in '0'.code..'5'.code) { failed }
                 publish("${wifi.toChar()}${usb.toChar()}")
             }
         } catch (e: Exception) {
@@ -211,7 +211,9 @@ internal class RootSession(private val service: Service, private val store: Serv
         states.forEachIndexed { i, state ->
             if (state >= '3' && previous[i] != state) {
                 val name = service.getString(if (i == 0) R.string.root_wifi else R.string.root_usb)
-                val msg = service.getString(R.string.root_iface_failed, name)
+                val msg = service.getString(
+                    if (state == '5') R.string.root_restore_failed else R.string.root_iface_failed, name
+                )
                 Log.w(msg)
                 Handler(Looper.getMainLooper()).post {
                     Toast.makeText(service, msg, Toast.LENGTH_LONG).show()
