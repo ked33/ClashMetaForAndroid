@@ -97,6 +97,39 @@ void recover_sharing(void) {
     resume_offload(1);
 }
 
+// Android dumps Java regexes such as wlan\d and rndis\d. POSIX ERE has no
+// \d escape. Keep the full-string semantics of Java String.matches().
+static bool match_pattern(const char *pattern, const char *name) {
+    char expr[1536] = "^(";
+    size_t n = 2;
+    bool bracket = false;
+    while (*pattern) {
+        if (n + 8 > sizeof(expr)) return false;
+        if (*pattern == '\\' && pattern[1] == 'd') {
+            const char *digits = bracket ? "0-9" : "[0-9]";
+            memcpy(expr+n, digits, strlen(digits));
+            n += strlen(digits);
+            pattern += 2;
+        } else if (*pattern == '\\' && pattern[1]) {
+            expr[n++] = *pattern++;
+            expr[n++] = *pattern++;
+        } else if (!bracket && !strncmp(pattern, "(?:", 3)) {
+            expr[n++] = '(';
+            pattern += 3;
+        } else {
+            if (*pattern == '[') bracket = true;
+            if (*pattern == ']') bracket = false;
+            expr[n++] = *pattern++;
+        }
+    }
+    strcpy(expr+n, ")$");
+    regex_t regex;
+    if (regcomp(&regex, expr, REG_EXTENDED | REG_NOSUB)) return false;
+    bool hit = !regexec(&regex, name, 0, NULL, 0);
+    regfree(&regex);
+    return hit;
+}
+
 // Accept only interfaces listed by Android in TetheredState and exactly one downstream class.
 static bool matches(const char *dump, const char *label, const char *name) {
     const char *p = strstr(dump, label);
@@ -110,17 +143,14 @@ static bool matches(const char *dump, const char *label, const char *name) {
     char *end = strrchr(list, ']');
     if (!end) return false;
     *end = 0;
-    char *part, *rest = list + 1;
-    while ((part = strsep(&rest, ","))) {
-        while (*part == ' ') ++part;
-        if (!*part) continue;
-        char expr[520];
-        snprintf(expr, sizeof(expr), "^(%s)$", part);
-        regex_t pattern;
-        if (regcomp(&pattern, expr, REG_EXTENDED | REG_NOSUB)) continue;
-        bool hit = !regexec(&pattern, name, 0, NULL, 0);
-        regfree(&pattern);
-        if (hit) return true;
+    // TetheringConfiguration uses ", " between entries. Keep commas in {1,2}.
+    char *part = list + 1;
+    while (*part) {
+        char *next = strstr(part, ", ");
+        if (next) *next = 0;
+        if (match_pattern(part, name)) return true;
+        if (!next) break;
+        part = next + 2;
     }
     return false;
 }
@@ -298,9 +328,11 @@ bool update_sharing(int fd, int mask) {
     return send_full(fd, states, sizeof(states));
 }
 
-void stop_sharing(void) {
-    detach(0);
-    detach(1);
-    if (*prefix) resume_hardware();
+bool stop_sharing(void) {
+    if (!*prefix) return true; // The session lock and journal directory were never acquired.
+    bool clean = detach(0);
+    clean &= detach(1);
+    clean &= resume_hardware();
     waiting_restart = false;
+    return clean;
 }

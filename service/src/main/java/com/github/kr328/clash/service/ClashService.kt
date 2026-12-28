@@ -27,6 +27,7 @@ class ClashService : BaseService() {
         get() = this
 
     private var reason: String? = null
+    private var ownsRuntime = false
     private var started = false
     private var rootMode = false
 
@@ -107,12 +108,14 @@ class ClashService : BaseService() {
             return stopSelf()
 
         StatusProvider.serviceRunning = true
+        ownsRuntime = true
 
         StaticNotificationModule.createNotificationChannel(this)
         StaticNotificationModule.notifyLoadingNotification(this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!ownsRuntime) return START_NOT_STICKY
         if (!started) {
             started = true
             rootMode = intent?.action == ROOT
@@ -127,11 +130,11 @@ class ClashService : BaseService() {
     }
 
     override fun onDestroy() {
+        if (!ownsRuntime) return super.onDestroy()
+        cancelAndJoinBlocking()
         StatusProvider.serviceRunning = false
 
         sendClashStopped(reason)
-
-        cancelAndJoinBlocking()
 
         Log.i("ClashService destroyed: ${reason ?: "successfully"}")
 

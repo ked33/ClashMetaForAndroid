@@ -18,6 +18,7 @@
 #define RETURN_PRIORITY "14563"
 
 char table[12], replies[12], prefix[16];
+bool route_conflict;
 static bool owned;
 static const char *families[] = {"-4", "-6"};
 
@@ -96,18 +97,20 @@ static bool remove_rules(const char *family, const char *id, bool returning) {
     return clean;
 }
 
-static bool remove_owned(void) {
+static bool remove_owned(bool ipv6) {
     bool clean = true;
     for (int i = 0; i < 2; ++i) {
         const char *family = families[i];
         const char *tool = i ? IPT6 : IPT;
         clean &= remove_rules(family, table, false);
         clean &= remove_rules(family, replies, true);
-        clean &= chain_remove(tool, "nat", "OUTPUT", "D");
-        clean &= chain_remove(tool, "nat", "PREROUTING", "W");
-        clean &= chain_remove(tool, "nat", "PREROUTING", "U");
-        clean &= chain_remove(tool, "filter", "FORWARD", "W");
-        clean &= chain_remove(tool, "filter", "FORWARD", "U");
+        if (!i || ipv6) {
+            clean &= chain_remove(tool, "nat", "OUTPUT", "D");
+            clean &= chain_remove(tool, "nat", "PREROUTING", "W");
+            clean &= chain_remove(tool, "nat", "PREROUTING", "U");
+            clean &= chain_remove(tool, "filter", "FORWARD", "W");
+            clean &= chain_remove(tool, "filter", "FORWARD", "U");
+        }
         for (int r = 0; r < 2; ++r) {
             const char *id = r ? replies : table;
             if (!empty_table(family, id))
@@ -117,12 +120,45 @@ static bool remove_owned(void) {
     return clean;
 }
 
-void cleanup_network(void) {
-    if (!owned) return;
-    if (remove_owned()) unlink("active");
+bool cleanup_network(void) {
+    if (!owned) return true;
+    if (remove_owned(cfg.ipv6) && !unlink("active")) return true;
 #ifdef __ANDROID__
-    else __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, "Routing cleanup incomplete");
+    __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, "Routing cleanup incomplete");
 #endif
+    return false;
+}
+
+static bool reserved_priority(const char *rules) {
+    while (*rules) {
+        char priority[12];
+        if (sscanf(rules, "%11[0-9]:", priority) == 1 &&
+            (!strcmp(priority, PORTAL_PRIORITY) || !strcmp(priority, LOCAL_PRIORITY) ||
+             !strcmp(priority, CLIENT_PRIORITY) || !strcmp(priority, RETURN_PRIORITY))) return true;
+        rules += strcspn(rules, "\n");
+        if (*rules) ++rules;
+    }
+    return false;
+}
+
+// Kernel rules and tc filters do not survive a reboot. The global setting does.
+// Preserve the previous session's family selection even if the UI has changed.
+static bool recover_previous(const char *boot) {
+    char previous[38] = {0};
+    int marker = open("active", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (marker < 0 && errno != ENOENT) return false;
+    if (marker >= 0) {
+        ssize_t n = read(marker, previous, sizeof(previous)-1);
+        close(marker);
+        if (n < 0) return false;
+        if (n == 37 && *boot && strcmp(previous+1, boot)) {
+            unlink("tc-wifi");
+            unlink("tc-usb");
+        } else if (!remove_owned(previous[0] != '4')) return false;
+        if (unlink("active")) return false;
+    }
+    recover_sharing();
+    return true;
 }
 
 static bool claim(uid_t uid) {
@@ -138,29 +174,42 @@ static bool claim(uid_t uid) {
     snprintf(prefix, sizeof(prefix), "CMFA%u", uid);
     snprintf(table, sizeof(table), "%u", 630000U + uid * 2);
     snprintf(replies, sizeof(replies), "%u", 630001U + uid * 2);
-    recover_sharing();
-    if (access("active", F_OK) == 0) {
-        if (!remove_owned()) return false;
+    char boot[37] = {0};
+    int bootfd = open("/proc/sys/kernel/random/boot_id", O_RDONLY | O_CLOEXEC);
+    if (bootfd >= 0) {
+        if (read(bootfd, boot, 36) != 36) boot[0] = 0;
+        close(bootfd);
     }
+    if (!recover_previous(boot)) return false;
     for (int i = 0; i < 2; ++i) {
         char output[65536], match[48];
+        if (!capture(output, IP, families[i], "rule", "list") ||
+            strlen(output) == sizeof(output)-1) return false;
+        if (reserved_priority(output)) goto conflict;
         for (int r = 0; r < 2; ++r) {
             const char *id = r ? replies : table;
-            if (!empty_table(families[i], id) ||
-                !capture(output, IP, families[i], "rule", "list", "table", id) || output[0]) return false;
+            if (!capture(output, IP, families[i], "rule", "list", "table", id)) return false;
+            if (output[0] || !empty_table(families[i], id)) goto conflict;
         }
+        if (i && !cfg.ipv6) continue;
         for (int filter = 0; filter < 2; ++filter) {
-            if (i && !cfg.ipv6 && !filter) continue;
             if (!capture(output, i ? IPT6 : IPT, "-w", "2", "-t", filter ? "filter" : "nat", "-S")) return false;
             snprintf(match, sizeof(match), "-N %s", prefix);
-            if (strlen(output) == sizeof(output)-1 || strstr(output, match)) return false;
+            if (strlen(output) == sizeof(output)-1) return false;
+            if (strstr(output, match)) goto conflict;
         }
     }
-    int marker = open("active", O_CREAT | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0600);
+    int marker = open("active-new", O_CREAT | O_TRUNC | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (marker < 0) return false;
+    bool saved = send_full(marker, cfg.ipv6 ? "6" : "4", 1) &&
+                 send_full(marker, boot, strlen(boot)) && !fsync(marker);
     close(marker);
+    if (!saved || rename("active-new", "active")) return false;
     owned = true;
     return true;
+conflict:
+    route_conflict = true;
+    return false;
 }
 
 static bool add_routes(bool v6) {

@@ -18,10 +18,11 @@ jobs:
 
       - name: Test root routing and rollback without privileges
         run: |
-          cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -fsanitize=address,undefined -no-pie \
-            core/src/test/cpp/root_policy_test.c -o "$RUNNER_TEMP/root-policy-test"
-          cd "$(mktemp -d)"
-          UBSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/root-policy-test"
+          for test in root_policy_test root_offload_test; do
+            cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -fsanitize=address,undefined -no-pie \
+              "core/src/test/cpp/$test.c" -o "$RUNNER_TEMP/$test"
+            (cd "$(mktemp -d)" && UBSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/$test")
+          done
 
       - name: Checkout submodules
         run: git submodule update --init --recursive --force
@@ -89,10 +90,13 @@ jobs:
       - name: Check packaged root helper and TUN options
         run: |
           apk=$(find app/build/outputs/apk/meta/release -name '*.apk' -print -quit)
+          apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)
+          "$apksigner" verify "$apk"
           unzip -p "$apk" lib/arm64-v8a/libcmfa_root.so > "$RUNNER_TEMP/cmfa-root"
-          readelf -l "$RUNNER_TEMP/cmfa-root" | grep 'Requesting program interpreter'
+          readelf -l "$RUNNER_TEMP/cmfa-root" | grep -F 'Requesting program interpreter: /system/bin/linker64'
+          readelf -h "$RUNNER_TEMP/cmfa-root" | grep -E 'Machine: +AArch64'
           cd core/src/foss/golang
-          go test -mod=mod -tags=foss,cmfa,with_gvisor cfa/native/tun
+          go test -count=1 -mod=mod -tags=foss,cmfa,with_gvisor cfa/native/tun
 
       - name: Upload Artifact (arm64-v8a)
         uses: actions/upload-artifact@v7

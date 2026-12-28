@@ -21,6 +21,8 @@
     <string name="root_denied">Root access denied or unavailable. Check your superuser manager.</string>
     <string name="root_failed">Root network setup failed. Check TUN support, routing and firewall permissions.</string>
     <string name="root_vpn_conflict">Another VPN is active. Root routing stopped to prevent conflicts.</string>
+    <string name="root_route_conflict">Root mode stopped because the tunnel, routing rules or firewall chains are already in use.</string>
+    <string name="root_cleanup_failed">Network settings were not fully restored. Restart Root mode to retry cleanup.</string>
     <string name="root_iface_failed">%s is using Android tethering without the proxy. Check Network settings.</string>
     <string name="root_restore_failed">Could not fully restore %s. Restart Root mode to retry cleanup.</string>
     <string name="root_wifi">Wi-Fi hotspot</string>

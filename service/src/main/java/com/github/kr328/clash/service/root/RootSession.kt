@@ -34,6 +34,7 @@ import java.util.UUID
 
 /** Only control messages and socket ownership queries cross the root boundary. */
 internal class RootSession(private val service: Service, private val store: ServiceStore) {
+    private class RouteConflict(message: String) : IllegalStateException(message)
     private val configured = CompletableDeferred<Unit>()
     private val connected = CompletableDeferred<Unit>()
     private val network = service.getSystemService<ConnectivityManager>()!!
@@ -110,10 +111,30 @@ internal class RootSession(private val service: Service, private val store: Serv
                     }
                 }
             } finally {
-                // A connected helper must finish its rollback, including on cancellation.
-                if (!accepted) process.destroy()
-                process.outputStream.close()
-                process.inputStream.close()
+                if (!accepted) {
+                    process.destroy()
+                } else {
+                    // Closing the control socket requests rollback. Give the helper time to
+                    // release cmfa0 before an access-control change restarts the service.
+                    withContext(NonCancellable) {
+                        val deadline = SystemClock.elapsedRealtime() + 2500
+                        while (runCatching { process.exitValue() }.isFailure &&
+                            SystemClock.elapsedRealtime() < deadline) delay(50)
+                        when (runCatching { process.exitValue() }.getOrNull()) {
+                            null -> Log.w("Root helper is still cleaning up")
+                            2 -> {
+                                val message = service.getString(R.string.root_cleanup_failed)
+                                Log.w(message)
+                                Handler(Looper.getMainLooper()).post {
+                                    Toast.makeText(service, message, Toast.LENGTH_LONG).show()
+                                }
+                            }
+                            else -> Unit
+                        }
+                    }
+                }
+                runCatching { process.outputStream.close() }
+                runCatching { process.inputStream.close() }
             }
         }
     }
@@ -154,7 +175,11 @@ internal class RootSession(private val service: Service, private val store: Serv
                 output.writeInt(range.last)
             }
             output.flush()
-            check(input.read() == 'T'.code) { failed }
+            when (input.read()) {
+                'T'.code -> Unit
+                'C'.code -> throw RouteConflict(service.getString(R.string.root_route_conflict))
+                else -> error(failed)
+            }
             val device = checkNotNull(socket.ancillaryFileDescriptors?.singleOrNull()) { failed }
             val uidLookup = OwnerLookup(diag)
             val fd = try {
@@ -194,6 +219,7 @@ internal class RootSession(private val service: Service, private val store: Serv
             }
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
+            if (e is RouteConflict) throw e
             throw IllegalStateException(failed, e)
         } finally {
             store.preferences.unregisterOnSharedPreferenceChangeListener(listener)

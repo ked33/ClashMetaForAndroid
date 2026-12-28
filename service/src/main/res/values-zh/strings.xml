@@ -19,6 +19,8 @@
     <string name="root_denied">未获得 Root 权限，请检查超级用户授权。</string>
     <string name="root_failed">Root 网络初始化失败，请检查 TUN、路由及防火墙权限。</string>
     <string name="root_vpn_conflict">检测到其他 VPN，已停止 Root 接管以避免路由冲突。</string>
+    <string name="root_route_conflict">TUN 设备、路由规则或防火墙链已被占用，已停止 Root 接管。</string>
+    <string name="root_cleanup_failed">网络设置未完全恢复，请重启 Root 模式以重试清理。</string>
     <string name="root_iface_failed">%s 当前使用系统共享，未经过代理。请检查网络设置。</string>
     <string name="root_restore_failed">%s 未完全恢复，请重启 Root 模式以重试清理。</string>
     <string name="root_wifi">Wi-Fi 热点</string>

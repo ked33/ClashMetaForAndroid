@@ -25,6 +25,7 @@ struct config {
 extern struct config cfg;
 extern char table[12], replies[12];
 extern char prefix[16];
+extern bool route_conflict;
 
 bool read_full(int fd, void *dst, size_t size);
 bool send_full(int fd, const void *src, size_t size);
@@ -35,13 +36,13 @@ bool restore(bool v6, const char *data);
 int create_tun(void);
 bool prepare_network(uid_t uid);
 bool activate_routes(void);
-void cleanup_network(void);
+bool cleanup_network(void);
 int watch_links(void);
 int link_index(const char *iface);
 int still_tethered(const char *iface, int index, int type);
 bool watch_update(int fd);
 bool update_sharing(int fd, int mask);
-void stop_sharing(void);
+bool stop_sharing(void);
 void recover_sharing(void);
 bool pause_offload(const char *iface, int type);
 bool resume_offload(int type);

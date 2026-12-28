@@ -90,7 +90,11 @@ int create_tun(void) {
     if (fd < 0) return -1;
     struct ifreq req = {.ifr_flags = IFF_TUN | IFF_NO_PI | IFF_TUN_EXCL};
     strcpy(req.ifr_name, TUN_NAME);
-    if (ioctl(fd, TUNSETIFF, &req) < 0) { close(fd); return -1; }
+    if (ioctl(fd, TUNSETIFF, &req) < 0) {
+        route_conflict = errno == EBUSY || errno == EEXIST;
+        close(fd);
+        return -1;
+    }
     return fd;
 }
 
@@ -193,12 +197,18 @@ int main(int argc, char **argv) {
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
     if (!read_config(fd, uid)) return 1;
     int tun = create_tun();
-    if (tun < 0) return 1;
+    if (tun < 0) {
+        if (route_conflict) send_full(fd, "C", 1);
+        return 1;
+    }
     int monitor = watch_links();
     pthread_t thread;
     uint8_t mask;
     const char *stage = "network preparation";
-    if (monitor < 0 || !prepare_network(uid)) goto cleanup;
+    if (monitor < 0 || !prepare_network(uid)) {
+        if (route_conflict) send_full(fd, "C", 1);
+        goto cleanup;
+    }
     stage = "TUN transfer";
     if (pthread_create(&thread, NULL, uid_server, &diag) ||
         !transfer(fd, tun) || !read_full(fd, &mask, 1) || mask > 3) goto cleanup;
@@ -209,9 +219,10 @@ int main(int argc, char **argv) {
 cleanup:
     if (stage) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, "Failed during %s", stage);
     if (monitor >= 0) close(monitor);
-    stop_sharing();
-    cleanup_network();
+    bool restored = stop_sharing();
+    restored &= cleanup_network();
     close(tun);
     close(fd);
+    if (!restored) return 2;
     return stage ? 1 : 0;
 }

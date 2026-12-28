@@ -25,6 +25,7 @@ class TunService : VpnService(), CoroutineScope by CoroutineScope(Dispatchers.De
         get() = this
 
     private var reason: String? = null
+    private var ownsRuntime = false
 
     private val runtime = clashRuntime {
         val store = ServiceStore(self)
@@ -45,6 +46,7 @@ class TunService : VpnService(), CoroutineScope by CoroutineScope(Dispatchers.De
 
         try {
             tun.open()
+            sendClashStarted()
 
             while (isActive) {
                 val quit = select<Boolean> {
@@ -89,6 +91,7 @@ class TunService : VpnService(), CoroutineScope by CoroutineScope(Dispatchers.De
             return stopSelf()
 
         StatusProvider.serviceRunning = true
+        ownsRuntime = true
 
         StaticNotificationModule.createNotificationChannel(this)
         StaticNotificationModule.notifyLoadingNotification(this)
@@ -96,13 +99,8 @@ class TunService : VpnService(), CoroutineScope by CoroutineScope(Dispatchers.De
         runtime.launch()
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        sendClashStarted()
-
-        return super.onStartCommand(intent, flags, startId)
-    }
-
     override fun onDestroy() {
+        if (!ownsRuntime) return super.onDestroy()
         TunModule.requestStop()
 
         StatusProvider.serviceRunning = false

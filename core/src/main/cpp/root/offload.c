@@ -49,11 +49,22 @@ int link_index(const char *iface) {
     return index;
 }
 
+static bool known_program(const struct filter *f) {
+    bool v6 = f->tc.tcm_info == ((1U << 16) | htons(ETH_P_IPV6));
+    bool v4 = f->tc.tcm_info == ((2U << 16) | htons(ETH_P_IP));
+    if ((!v4 && !v6) || !f->id || !f->tc.tcm_handle || f->tc.tcm_parent != INGRESS) return false;
+    const char *base = v6 ? "prog_offload_schedcls_tether_upstream6_" :
+                            "prog_offload_schedcls_tether_upstream4_";
+    if (strncmp(f->name, base, strlen(base))) return false;
+    const char *link = f->name + strlen(base);
+    return !strcmp(link, "ether:[*fsobj]") || !strcmp(link, "rawip:[*fsobj]") ||
+           !strcmp(link, "ether") || !strcmp(link, "rawip");
+}
+
 static int open_program(const struct filter *f) {
     char path[320];
     const char *base = f->name;
-    if (strncmp(base, "prog_", 5) || !strstr(base, "_tether_upstream") ||
-        strspn(base, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != strcspn(base, ":")) return -1;
+    if (!known_program(f)) return -1;
     snprintf(path, sizeof(path), "/sys/fs/bpf/tethering/%.*s", (int)strcspn(base, ":"), base);
     union bpf_attr attr = {0};
     attr.pathname = (uintptr_t)path;
@@ -100,8 +111,7 @@ static bool parse_filter(struct nlmsghdr *h, struct snapshot *out, const char *i
     bool v4 = info == ((2U << 16) | htons(ETH_P_IP));
     if (!v4 && !v6) return !strstr(f.name, "tether_upstream");
     // Unknown filters in Android's tethering slots are not safe to modify.
-    if (flags != TCA_BPF_FLAG_ACT_DIRECT || !f.id ||
-        !strstr(f.name, v6 ? "_tether_upstream6_" : "_tether_upstream4_")) return false;
+    if (flags != TCA_BPF_FLAG_ACT_DIRECT || !known_program(&f)) return false;
     if (out->count == 2) return false;
     out->filters[out->count++] = f;
     return true;
@@ -185,6 +195,12 @@ static bool load(int type, struct snapshot *state) {
     if (f < 0) return errno == ENOENT;
     bool ok = read_full(f, state, sizeof(*state)) && state->count <= 2;
     close(f);
+    for (unsigned i = 0; ok && i < state->count; ++i) {
+        const struct filter *item = &state->filters[i];
+        ok = memchr(item->name, 0, sizeof(item->name)) && memchr(item->iface, 0, sizeof(item->iface)) &&
+             known_program(item) && item->tc.tcm_ifindex == state->filters[0].tc.tcm_ifindex &&
+             !strcmp(item->iface, state->filters[0].iface);
+    }
     return ok;
 }
 
@@ -194,18 +210,26 @@ bool pause_offload(const char *iface, int type) {
     struct snapshot live = {0}, saved = {0};
     bool ok = inspect(fd, iface, &live);
     if (ok && live.count) ok = load(type, &saved);
+    if (ok && live.count && saved.count)
+        ok = saved.filters[0].tc.tcm_ifindex == live.filters[0].tc.tcm_ifindex &&
+             !strcmp(saved.filters[0].iface, iface);
+    // Check that both pinned objects can be reopened before touching either filter.
+    int programs[2] = {-1, -1};
     for (unsigned i = 0; ok && i < live.count; ++i) {
         struct filter *f = &live.filters[i];
-        int program = open_program(f);
-        if (program < 0) { ok = false; break; }
+        programs[i] = open_program(f);
+        if (programs[i] < 0) { ok = false; break; }
         unsigned slot = 0;
         while (slot < saved.count && saved.filters[slot].tc.tcm_info != f->tc.tcm_info) ++slot;
         if (slot < 2) {
             saved.filters[slot] = *f;
             if (slot == saved.count) ++saved.count;
-            ok = save(type, &saved) && change(fd, f, program, false);
         } else ok = false;
-        close(program);
+    }
+    if (ok && live.count) ok = save(type, &saved);
+    for (unsigned i = 0; i < live.count; ++i) {
+        if (ok) ok = change(fd, &live.filters[i], programs[i], false);
+        if (programs[i] >= 0) close(programs[i]);
     }
     if (ok && live.count) {
         struct snapshot check = {0};

@@ -43,8 +43,8 @@ int execute(char *out, size_t cap, const char *input, const char *const argv[]) 
         return 0;
     }
     if (!strcmp(argv[0], DUMPSYS)) {
-        snprintf(out, cap, "tetherableWifiRegexs: [wlan[0-9]+, ap[0-9]+]\n"
-            "tetherableUsbRegexs: [rndis[0-9]+]\nTether state:\n%s"
+        snprintf(out, cap, "tetherableWifiRegexs: [wlan\\d, softap\\d, ap_br_wlan\\d, ap_br_softap\\d]\n"
+            "tetherableUsbRegexs: [usb\\d, rndis\\d]\nTether state:\n%s"
             "Upstream wanted: true\nHardware offload:\n  %s\n", tethered, offload);
         return 0;
     }
@@ -100,6 +100,12 @@ static void expect(int mask, const char *expected) {
 }
 
 int main(void) {
+    assert(match_pattern("ap_br_wlan\\d", "ap_br_wlan0"));
+    assert(!match_pattern("wlan\\d", "wlan0extra"));
+    assert(matches("wifi: [foo, (?:wlan|ap)\\d{1,2}]", "wifi: ", "wlan12"));
+    assert(!matches("wifi: [wlan\\d]", "wifi: ", "wland"));
+    assert(reserved_priority("0: from all lookup local\n14560: from all lookup other\n"));
+    assert(!reserved_priority("0: from all lookup local\n145610: from all lookup other\n"));
     strcpy(prefix, "CMFA2147483647");
     strcpy(table, "650000");
     strcpy(replies, "650001");
@@ -161,5 +167,12 @@ int main(void) {
     setting = "null"; // Preserve a user change made while the helper was running.
     recover_sharing();
     assert(!strcmp(setting, "null") && access(HW_JOURNAL, F_OK));
+    assert(pause_hardware());
+    int marker = open("active", O_CREAT | O_WRONLY, 0600);
+    assert(marker >= 0 && send_full(marker, "400000000-0000-0000-0000-000000000000", 37));
+    close(marker);
+    // Nothing from the previous kernel should be deleted from the new routing tables.
+    assert(recover_previous("10000000-0000-0000-0000-000000000000"));
+    assert(!strcmp(setting, "null") && access("active", F_OK));
     puts("Root route, DNS, sharing and rollback tests passed");
 }
