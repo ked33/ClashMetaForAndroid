@@ -11,6 +11,7 @@ import (
 	"cfa/native/common"
 
 	"github.com/metacubex/mihomo/common/utils"
+	"github.com/metacubex/mihomo/component/profile/cachefile"
 	"github.com/metacubex/mihomo/config"
 	C "github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/log"
@@ -20,8 +21,8 @@ var processors = []processor{
 	patchExternalController, // must before patchOverride, so we only apply ExternalController in Override settings
 	patchOverride,
 	patchGeneral,
-	patchProfile,
 	patchDns,
+	patchProfile,
 	patchTun,
 	patchListeners,
 	patchProviders,
@@ -60,7 +61,9 @@ func patchGeneral(cfg *config.RawConfig, profileDir string) error {
 
 func patchProfile(cfg *config.RawConfig, _ string) error {
 	cfg.Profile.StoreSelected = false
-	cfg.Profile.StoreFakeIP = true
+	// Check the effective DNS mode after patchDns. A persistent pool with no
+	// database allocates addresses but silently drops both lookup directions.
+	cfg.Profile.StoreFakeIP = cfg.DNS.EnhancedMode == C.DNSFakeIP && cachefile.Cache().DB != nil
 
 	return nil
 }

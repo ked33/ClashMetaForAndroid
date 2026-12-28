@@ -91,5 +91,8 @@ func LoadDefault() {
 		panic(err.Error())
 	}
 
+	// Bridge also calls this in the UI process. Restoring selectors would
+	// open cache.db there and lock the service out of its Fake-IP store.
+	cfg.Profile.StoreSelected = false
 	hub.ApplyConfig(cfg)
 }
