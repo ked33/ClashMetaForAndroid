@@ -77,7 +77,15 @@ jobs:
           printf '%s\n' 'abi.filters=arm64-v8a' > local.properties
 
       - name: Build (meta, arm64 only; debug signing fallback if no secrets)
-        run: ./gradlew --no-daemon --build-cache app:assembleMetaRelease
+        run: ./gradlew --no-daemon --build-cache service:testMetaDebugUnitTest app:assembleMetaRelease
+
+      - name: Check packaged root helper and TUN options
+        run: |
+          apk=$(find app/build/outputs/apk/meta/release -name '*.apk' -print -quit)
+          unzip -p "$apk" lib/arm64-v8a/libcmfa_root.so > "$RUNNER_TEMP/cmfa-root"
+          readelf -l "$RUNNER_TEMP/cmfa-root" | grep 'Requesting program interpreter'
+          cd core/src/foss/golang
+          go test -mod=mod -tags=foss,cmfa,with_gvisor cfa/native/tun
 
       - name: Upload Artifact (arm64-v8a)
         uses: actions/upload-artifact@v7

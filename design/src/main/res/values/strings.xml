@@ -391,4 +391,23 @@
     <string name="shortcut_start_long">Start Clash service</string>
     <string name="shortcut_stop_short">Stop Clash</string>
     <string name="shortcut_stop_long">Stop Clash service</string>
+    <string name="run_mode">Run mode</string>
+    <string name="run_vpn">VPN</string>
+    <string name="run_root">Root (requires superuser access)</string>
+    <string name="run_proxy">Proxy only</string>
+    <string name="root_network">Root network options</string>
+    <string name="root_ipv6_summary">Route IPv6 through the tunnel. When off, block public IPv6 for selected traffic.</string>
+    <string name="tun_congestion_controller">TCP congestion control (MIPS only)</string>
+    <string name="cc_cubic" translatable="false">CUBIC</string>
+    <string name="cc_bbr3" translatable="false">BBR3</string>
+    <string name="cc_bbr" translatable="false">BBR</string>
+    <string name="cc_reno" translatable="false">Reno</string>
+    <string name="root_sharing">Root tethering</string>
+    <string name="share_wifi">Proxy Wi-Fi hotspot</string>
+    <string name="share_usb">Proxy USB tethering</string>
+    <string name="sharing_summary">Enable tethering in Android settings. Clients require no configuration.</string>
+    <string name="sharing_waiting">Waiting for Android tethering</string>
+    <string name="sharing_active">Routing tethered devices through Clash</string>
+    <string name="sharing_failed">Not proxied. Android tethering is active without Clash.</string>
+    <string name="sharing_offload">Not proxied. Tethering acceleration is still active. Restart system tethering to retry.</string>
 </resources>

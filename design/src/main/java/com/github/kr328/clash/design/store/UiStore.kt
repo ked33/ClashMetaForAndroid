@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import com.github.kr328.clash.common.store.Store
 import com.github.kr328.clash.common.store.asStoreProvider
 import com.github.kr328.clash.core.model.ProxySort
+import com.github.kr328.clash.service.model.RunMode
 import com.github.kr328.clash.design.model.AppInfoSort
 import com.github.kr328.clash.design.model.DarkMode
 
@@ -16,7 +17,13 @@ class UiStore(context: Context) {
             .asStoreProvider()
     )
 
-    var enableVpn: Boolean by store.boolean(
+    // Keep the old setting as the fallback for upgrades (including boot before opening Settings).
+    private var modeName by store.string("run_mode", "")
+    var runMode: RunMode
+        get() = RunMode.resolve(modeName, enableVpn)
+        set(value) { modeName = value.name }
+
+    private var enableVpn: Boolean by store.boolean(
         key = "enable_vpn",
         defaultValue = true
     )

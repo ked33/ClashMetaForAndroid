@@ -146,23 +146,26 @@ Java_com_github_kr328_clash_core_bridge_Bridge_nativeNotifyInstalledAppChanged(J
     notifyInstalledAppsChanged(_uid_list);
 }
 
-JNIEXPORT void JNICALL
+JNIEXPORT jint JNICALL
 Java_com_github_kr328_clash_core_bridge_Bridge_nativeStartTun(JNIEnv *env, jobject thiz,
                                                               jint fd,
                                                               jstring stack,
+                                                              jstring congestion,
                                                               jstring gateway,
                                                               jstring portal,
                                                               jstring dns,
+                                                              jboolean protect,
                                                               jobject cb) {
     TRACE_METHOD();
 
     scoped_string _stack = get_string(stack);
+    scoped_string _congestion = get_string(congestion);
     scoped_string _gateway = get_string(gateway);
     scoped_string _portal = get_string(portal);
     scoped_string _dns = get_string(dns);
     jobject _interface = new_global(cb);
 
-    startTun(fd, _stack, _gateway, _portal, _dns, _interface);
+    return startTun(fd, _stack, _congestion, _gateway, _portal, _dns, protect, _interface);
 }
 
 JNIEXPORT void JNICALL

@@ -129,3 +129,19 @@ link_directories("${GO_OUTPUT_BASE}/${CMAKE_ANDROID_ARCH_ABI}")
 
 add_library(bridge SHARED main.c jni_helper.c bridge_helper.c)
 target_link_libraries(bridge log clash)
+
+# Package a PIE executable at a native library path owned by the package manager.
+# AGP collects shared library targets but does not install executable targets.
+set(ROOT_SOURCES root/main.c root/network.c root/sharing.c root/offload.c root/owner.c)
+add_executable(cmfa_helper ${ROOT_SOURCES})
+target_compile_definitions(cmfa_helper PRIVATE _GNU_SOURCE)
+target_compile_options(cmfa_helper PRIVATE -Wall -Wextra -Werror=implicit-function-declaration)
+target_link_libraries(cmfa_helper log)
+add_library(cmfa_root SHARED root/package.c)
+set_property(SOURCE root/package.c APPEND PROPERTY OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/root/root.h")
+add_dependencies(cmfa_root cmfa_helper)
+foreach(src IN LISTS ROOT_SOURCES)
+    set_property(TARGET cmfa_root APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${src}")
+endforeach()
+add_custom_command(TARGET cmfa_root POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:cmfa_helper>" "$<TARGET_FILE:cmfa_root>")

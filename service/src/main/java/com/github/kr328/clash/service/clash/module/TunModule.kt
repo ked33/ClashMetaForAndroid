@@ -15,7 +15,8 @@ import java.security.SecureRandom
 class TunModule(private val vpn: VpnService) : Module<Unit>(vpn) {
     data class TunDevice(
         val fd: Int,
-        var stack: String,
+        val stack: String,
+        val congestion: String,
         val gateway: String,
         val portal: String,
         val dns: String,
@@ -58,6 +59,7 @@ class TunModule(private val vpn: VpnService) : Module<Unit>(vpn) {
         Clash.startTun(
             fd = device.fd,
             stack = device.stack,
+            congestion = device.congestion,
             gateway = device.gateway,
             portal = device.portal,
             dns = device.dns,

@@ -75,15 +75,16 @@ object Clash {
     fun startTun(
         fd: Int,
         stack: String,
+        congestion: String,
         gateway: String,
         portal: String,
         dns: String,
-        markSocket: (Int) -> Boolean,
+        markSocket: ((Int) -> Boolean)?,
         querySocketUid: (protocol: Int, source: InetSocketAddress, target: InetSocketAddress) -> Int
     ) {
-        Bridge.nativeStartTun(fd, stack, gateway, portal, dns, object : TunInterface {
+        val result = Bridge.nativeStartTun(fd, stack, congestion, gateway, portal, dns, markSocket != null, object : TunInterface {
             override fun markSocket(fd: Int) {
-                markSocket(fd)
+                markSocket?.invoke(fd)
             }
 
             override fun querySocketUid(protocol: Int, source: String, target: String): Int {
@@ -94,6 +95,7 @@ object Clash {
                 )
             }
         })
+        check(result == 0) { "TUN initialization failed ($stack)" }
     }
 
     fun stopTun() {

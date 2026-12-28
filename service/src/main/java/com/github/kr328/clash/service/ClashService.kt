@@ -10,7 +10,14 @@ import com.github.kr328.clash.service.store.ServiceStore
 import com.github.kr328.clash.service.util.cancelAndJoinBlocking
 import com.github.kr328.clash.service.util.sendClashStarted
 import com.github.kr328.clash.service.util.sendClashStopped
+import com.github.kr328.clash.service.root.RootSession
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
@@ -20,12 +27,32 @@ class ClashService : BaseService() {
         get() = this
 
     private var reason: String? = null
+    private var started = false
+    private var rootMode = false
+
+    companion object {
+        const val ROOT = "com.github.kr328.clash.action.START_ROOT"
+    }
 
     private val runtime = clashRuntime {
         val store = ServiceStore(self)
 
         val close = install(CloseModule(self))
-        val config = install(ConfigurationModule(self))
+        val root = if (rootMode) RootSession(self, store) else null
+        val failure = Channel<String>(Channel.CONFLATED)
+        val worker = root?.let {
+            CoroutineScope(currentCoroutineContext()).launch {
+                try {
+                    it.run()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.e("Root session stopped", e)
+                    failure.trySend(e.message ?: getString(R.string.root_failed))
+                }
+            }
+        }
+        val config = install(ConfigurationModule(self) { root?.awaitReady() })
         val network = install(NetworkObserveModule(self))
 
         if (store.dynamicNotification)
@@ -40,6 +67,10 @@ class ClashService : BaseService() {
         try {
             while (isActive) {
                 val quit = select<Boolean> {
+                    failure.onReceive {
+                        reason = it
+                        true
+                    }
                     close.onEvent {
                         config.debugAudit("pre_shutdown")
 
@@ -63,6 +94,7 @@ class ClashService : BaseService() {
             reason = e.message
         } finally {
             withContext(NonCancellable) {
+                worker?.cancelAndJoin()
                 stopSelf()
             }
         }
@@ -78,14 +110,16 @@ class ClashService : BaseService() {
 
         StaticNotificationModule.createNotificationChannel(this)
         StaticNotificationModule.notifyLoadingNotification(this)
-
-        runtime.launch()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        sendClashStarted()
-
-        return START_STICKY
+        if (!started) {
+            started = true
+            rootMode = intent?.action == ROOT
+            runtime.launch()
+            if (!rootMode) sendClashStarted()
+        }
+        return if (rootMode) START_REDELIVER_INTENT else START_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder {

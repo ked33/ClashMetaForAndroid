@@ -6,10 +6,12 @@ import android.database.Cursor
 import android.net.Uri
 import android.os.Bundle
 import com.github.kr328.clash.common.Global
+import com.github.kr328.clash.common.constants.Authorities
 
 class StatusProvider : ContentProvider() {
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
         return when (method) {
+            METHOD_SHARING -> Bundle().apply { putString("states", sharingStates) }
             METHOD_CURRENT_PROFILE -> {
                 return if (serviceRunning)
                     Bundle().apply {
@@ -58,6 +60,16 @@ class StatusProvider : ContentProvider() {
     }
 
     companion object {
+        const val METHOD_SHARING = "sharing"
+        val sharingUri get() = Uri.parse("content://${Authorities.STATUS_PROVIDER}/sharing")
+        @Volatile
+        var sharingStates = "00"
+            set(value) {
+                if (value == field) return
+                field = value
+                Global.application.contentResolver.notifyChange(sharingUri, null)
+            }
+
         const val METHOD_CURRENT_PROFILE = "currentProfile"
 
         private const val CLASH_SERVICE_RUNNING_FILE = "service_running.lock"

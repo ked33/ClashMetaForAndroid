@@ -1,0 +1,252 @@
+package com.github.kr328.clash.service.root
+
+import android.app.Service
+import android.content.SharedPreferences
+import android.net.ConnectivityManager
+import android.net.LocalServerSocket
+import android.net.LocalSocket
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.os.Handler
+import android.os.Looper
+import android.os.ParcelFileDescriptor
+import android.os.Process
+import android.os.SystemClock
+import android.system.Os
+import android.system.OsConstants
+import android.system.StructPollfd
+import android.widget.Toast
+import androidx.core.content.getSystemService
+import com.github.kr328.clash.common.log.Log
+import com.github.kr328.clash.core.Clash
+import com.github.kr328.clash.service.R
+import com.github.kr328.clash.service.StatusProvider
+import com.github.kr328.clash.service.store.ServiceStore
+import com.github.kr328.clash.service.util.sendClashStarted
+import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.File
+import java.net.InetSocketAddress
+import java.util.UUID
+
+/** Only control messages and socket ownership queries cross the root boundary. */
+internal class RootSession(private val service: Service, private val store: ServiceStore) {
+    private val configured = CompletableDeferred<Unit>()
+    private val connected = CompletableDeferred<Unit>()
+    private val network = service.getSystemService<ConnectivityManager>()!!
+    private val failed = service.getString(R.string.root_failed)
+    private val denied = service.getString(R.string.root_denied)
+    private val conflict = service.getString(R.string.root_vpn_conflict)
+
+    suspend fun awaitReady() {
+        configured.complete(Unit)
+        connected.await()
+    }
+
+    suspend fun run() {
+        configured.await()
+        val job = currentCoroutineContext().job
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                job.cancel(CancellationException(conflict))
+            }
+        }
+        val request = NetworkRequest.Builder()
+            .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .addTransportType(NetworkCapabilities.TRANSPORT_VPN).build()
+        network.registerNetworkCallback(request, callback)
+        try {
+            check(network.allNetworks.none {
+                network.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+            }) { conflict }
+            startHelper()
+        } catch (e: CancellationException) {
+            if (e.message == conflict) error(conflict)
+            throw e
+        } finally {
+            network.unregisterNetworkCallback(callback)
+            StatusProvider.sharingStates = "00"
+        }
+    }
+
+    private suspend fun startHelper() {
+        val address = "cmfa-${UUID.randomUUID()}"
+        val binary = File(service.applicationInfo.nativeLibraryDir, "libcmfa_root.so")
+        check(binary.canExecute() && !binary.path.contains('\'')) { failed }
+        LocalServerSocket(address).use { listener ->
+            val process = try {
+                ProcessBuilder("su", "-c", "exec '${binary.path}' $address ${Process.myUid()}")
+                    .redirectErrorStream(true).start()
+            } catch (e: Exception) {
+                throw IllegalStateException(denied, e)
+            }
+            var accepted = false
+            try {
+                val deadline = SystemClock.elapsedRealtime() + 30000
+                suspend fun acceptRoot(): LocalSocket {
+                    val poll = StructPollfd().apply {
+                        fd = listener.fileDescriptor
+                        events = OsConstants.POLLIN.toShort()
+                    }
+                    while (SystemClock.elapsedRealtime() < deadline) {
+                        currentCoroutineContext().ensureActive()
+                        if (Os.poll(arrayOf(poll), 200) > 0) {
+                            val client = listener.accept()
+                            if (client.peerCredentials.uid == 0) return client
+                            client.close()
+                        }
+                        if (runCatching { process.exitValue() }.isSuccess) break
+                    }
+                    error(denied)
+                }
+                acceptRoot().use { control ->
+                    acceptRoot().use { diag ->
+                        check(control.peerCredentials.pid == diag.peerCredentials.pid) { failed }
+                        accepted = true
+                        attach(control, diag)
+                    }
+                }
+            } finally {
+                // A connected helper must finish its rollback, including on cancellation.
+                if (!accepted) process.destroy()
+                process.outputStream.close()
+                process.inputStream.close()
+            }
+        }
+    }
+
+    private fun sharingMask() = (if (store.shareWifi) 1 else 0) or (if (store.shareUsb) 2 else 0)
+
+    private suspend fun attach(socket: LocalSocket, diag: LocalSocket) = coroutineScope {
+        val input = DataInputStream(socket.inputStream)
+        val output = DataOutputStream(socket.outputStream.buffered())
+        val ipv6 = store.allowIpv6
+        val stack = store.tunStackMode
+        val congestion = store.congestion.id
+        val apps = store.accessControlPackages.mapNotNull {
+            runCatching { service.packageManager.getApplicationInfo(it, 0).uid }.getOrNull()
+        }.toSet()
+        val ranges = uidRanges(Process.myUid(), store.accessControlMode, apps)
+        val changes = Channel<Unit>(Channel.CONFLATED)
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == "root_share_wifi" || key == "root_share_usb") changes.trySend(Unit)
+        }
+        val interrupt = launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                awaitCancellation()
+            } finally {
+                runCatching { socket.shutdownOutput() }
+                runCatching { socket.shutdownInput() }
+            }
+        }
+        var attached = false
+        store.preferences.registerOnSharedPreferenceChangeListener(listener)
+        try {
+            socket.soTimeout = 15000
+            output.writeInt((if (ipv6) 1 else 0) or (if (store.bypassPrivateNetwork) 2 else 0)
+                or (if (store.dnsHijacking) 4 else 0))
+            output.writeInt(ranges.size)
+            for (range in ranges) {
+                output.writeInt(range.first)
+                output.writeInt(range.last)
+            }
+            output.flush()
+            check(input.read() == 'T'.code) { failed }
+            val device = checkNotNull(socket.ancillaryFileDescriptors?.singleOrNull()) { failed }
+            val uidLookup = OwnerLookup(diag)
+            val fd = try {
+                ParcelFileDescriptor.dup(device).detachFd()
+            } finally {
+                Os.close(device)
+            }
+            Clash.startTun(
+                fd, stack, congestion,
+                if (ipv6) "172.19.0.1/30,fdfe:dcba:9876::1/126" else "172.19.0.1/30",
+                if (ipv6) "172.19.0.2,fdfe:dcba:9876::2" else "172.19.0.2",
+                if (store.dnsHijacking) "0.0.0.0" else "172.19.0.2",
+                markSocket = null,
+                querySocketUid = uidLookup::query,
+            )
+            attached = true
+            ensureActive()
+            // Only publish routes once the Go listener is reading the descriptor.
+            output.writeByte(sharingMask())
+            output.flush()
+            check(input.read() == 'R'.code) { failed }
+            socket.soTimeout = 0
+            service.sendClashStarted()
+            connected.complete(Unit)
+            launch {
+                for (ignored in changes) {
+                    output.writeByte(sharingMask())
+                    output.flush()
+                }
+            }
+            while (isActive) {
+                val wifi = input.read()
+                check(wifi in 48..52) { failed }
+                val usb = input.read()
+                check(usb in 48..52) { failed }
+                publish("${wifi.toChar()}${usb.toChar()}")
+            }
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            throw IllegalStateException(failed, e)
+        } finally {
+            store.preferences.unregisterOnSharedPreferenceChangeListener(listener)
+            changes.close()
+            interrupt.cancel()
+            // EOF asks the helper to withdraw routes before the last TUN reference is released.
+            runCatching { socket.shutdownOutput() }
+            if (attached) Clash.stopTun()
+        }
+    }
+
+    private fun publish(states: String) {
+        val previous = StatusProvider.sharingStates
+        StatusProvider.sharingStates = states
+        states.forEachIndexed { i, state ->
+            if (state >= '3' && previous[i] != state) {
+                val name = service.getString(if (i == 0) R.string.root_wifi else R.string.root_usb)
+                val msg = service.getString(R.string.root_iface_failed, name)
+                Log.w(msg)
+                Handler(Looper.getMainLooper()).post {
+                    Toast.makeText(service, msg, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+}
+
+/** One bounded request per process-rule lookup. No query is made for ordinary packet forwarding. */
+private class OwnerLookup(private val socket: LocalSocket) {
+    private val input = DataInputStream(socket.inputStream)
+    private val output = DataOutputStream(socket.outputStream.buffered(64))
+    private var available = true
+
+    init { socket.soTimeout = 250 }
+
+    @Synchronized
+    fun query(protocol: Int, source: InetSocketAddress, target: InetSocketAddress): Int {
+        if (!available) return -1
+        val src = source.address?.address ?: return -1
+        val dst = target.address?.address ?: return -1
+        if (src.size != dst.size) return -1
+        return try {
+            output.writeByte(protocol)
+            output.writeByte(src.size)
+            output.writeShort(source.port)
+            output.writeShort(target.port)
+            output.write(src)
+            output.write(dst)
+            output.flush()
+            input.readInt()
+        } catch (_: Exception) {
+            available = false // an incomplete reply cannot be reused for another tuple
+            -1
+        }
+    }
+}

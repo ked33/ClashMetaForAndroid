@@ -12,6 +12,8 @@ import com.github.kr328.clash.design.util.bindAppBarElevation
 import com.github.kr328.clash.design.util.layoutInflater
 import com.github.kr328.clash.design.util.root
 import com.github.kr328.clash.service.model.AccessControlMode
+import com.github.kr328.clash.service.model.RunMode
+import com.github.kr328.clash.service.model.Congestion
 import com.github.kr328.clash.service.store.ServiceStore
 import kotlinx.coroutines.launch
 
@@ -22,7 +24,7 @@ class NetworkSettingsDesign(
     running: Boolean,
 ) : Design<NetworkSettingsDesign.Request>(context) {
     enum class Request {
-        StartAccessControlList
+        StartAccessControlList, RefreshMode
     }
 
     private val binding = DesignSettingsCommonBinding
@@ -30,6 +32,21 @@ class NetworkSettingsDesign(
 
     override val root: View
         get() = binding.root
+
+    private var wifi: SwitchPreference? = null
+    private var usb: SwitchPreference? = null
+
+    fun sharingStatus(states: String) {
+        fun description(state: Char?) = root.context.getString(when (state) {
+            '1' -> R.string.sharing_waiting
+            '2' -> R.string.sharing_active
+            '3' -> R.string.sharing_failed
+            '4' -> R.string.sharing_offload
+            else -> R.string.sharing_summary
+        })
+        wifi?.summary = description(states.getOrNull(0))
+        usb?.summary = description(states.getOrNull(1))
+    }
 
     init {
         binding.surface = surface
@@ -39,61 +56,59 @@ class NetworkSettingsDesign(
         binding.scrollRoot.bindAppBarElevation(binding.activityBarLayout)
 
         val screen = preferenceScreen(context) {
-            val vpnDependencies: MutableList<Preference> = mutableListOf()
-
-            val vpn = switch(
-                value = uiStore::enableVpn,
+            val mode = uiStore.runMode
+            val editable = !running && mode != RunMode.PROXY
+            selectableList(
+                value = uiStore::runMode,
+                values = RunMode.values(),
+                valuesText = arrayOf(R.string.run_vpn, R.string.run_root, R.string.run_proxy),
                 icon = R.drawable.ic_baseline_vpn_lock,
-                title = R.string.route_system_traffic,
-                summary = R.string.routing_via_vpn_service
+                title = R.string.run_mode,
             ) {
-                listener = OnChangedListener {
-                    vpnDependencies.forEach {
-                        it.enabled = uiStore.enableVpn
-                    }
-                }
+                enabled = !running
+                listener = OnChangedListener { requests.trySend(Request.RefreshMode) }
             }
 
-            category(R.string.vpn_service_options)
+            category(if (mode == RunMode.ROOT) R.string.root_network else R.string.vpn_service_options)
 
             switch(
                 value = srvStore::bypassPrivateNetwork,
                 title = R.string.bypass_private_network,
                 summary = R.string.bypass_private_network_summary,
-                configure = vpnDependencies::add,
+                configure = { enabled = editable },
             )
 
             switch(
                 value = srvStore::dnsHijacking,
                 title = R.string.dns_hijacking,
                 summary = R.string.dns_hijacking_summary,
-                configure = vpnDependencies::add,
+                configure = { enabled = editable },
             )
 
-            switch(
+            if (mode == RunMode.VPN) switch(
                 value = srvStore::allowBypass,
                 title = R.string.allow_bypass,
                 summary = R.string.allow_bypass_summary,
-                configure = vpnDependencies::add,
+                configure = { enabled = editable },
             )
 
             switch(
                 value = srvStore::allowIpv6,
                 title = R.string.allow_ipv6,
-                summary = R.string.allow_ipv6_summary,
-                configure = vpnDependencies::add,
+                summary = if (mode == RunMode.ROOT) R.string.root_ipv6_summary else R.string.allow_ipv6_summary,
+                configure = { enabled = editable },
             )
 
-            if (Build.VERSION.SDK_INT >= 29) {
+            if (mode == RunMode.VPN && Build.VERSION.SDK_INT >= 29) {
                 switch(
                     value = srvStore::systemProxy,
                     title = R.string.system_proxy,
                     summary = R.string.system_proxy_summary,
-                    configure = vpnDependencies::add,
+                    configure = { enabled = editable },
                 )
             }
 
-            selectableList(
+            val stack = selectableList(
                 value = srvStore::tunStackMode,
                 values = arrayOf(
                     "system",
@@ -108,8 +123,17 @@ class NetworkSettingsDesign(
                     R.string.tun_stack_mips
                 ),
                 title = R.string.tun_stack_mode,
-                configure = vpnDependencies::add,
+                configure = { enabled = editable },
             )
+
+            val cc = selectableList(
+                value = srvStore::congestion,
+                values = Congestion.values(),
+                valuesText = arrayOf(R.string.cc_cubic, R.string.cc_bbr3, R.string.cc_bbr, R.string.cc_reno),
+                title = R.string.tun_congestion_controller,
+            )
+            cc.enabled = editable && srvStore.tunStackMode == "mips"
+            stack.listener = OnChangedListener { cc.enabled = editable && srvStore.tunStackMode == "mips" }
 
             selectableList(
                 value = srvStore::accessControlMode,
@@ -120,7 +144,7 @@ class NetworkSettingsDesign(
                     R.string.deny_selected_apps
                 ),
                 title = R.string.access_control_mode,
-                configure = vpnDependencies::add,
+                configure = { enabled = editable },
             )
 
             clickable(
@@ -132,20 +156,24 @@ class NetworkSettingsDesign(
                 }
             }
 
-            if (running) {
-                vpn.enabled = false
-
-                vpnDependencies.forEach {
-                    it.enabled = false
-                }
-            } else {
-                vpn.listener?.onChanged()
+            if (mode == RunMode.ROOT) {
+                category(R.string.root_sharing)
+                wifi = switch(
+                    value = srvStore::shareWifi,
+                    title = R.string.share_wifi,
+                    summary = R.string.sharing_summary,
+                )
+                usb = switch(
+                    value = srvStore::shareUsb,
+                    title = R.string.share_usb,
+                    summary = R.string.sharing_summary,
+                )
             }
         }
 
         binding.content.addView(screen.root)
 
-        if (running) {
+        if (running && uiStore.runMode != RunMode.ROOT) {
             launch {
                 showToast(R.string.options_unavailable, ToastDuration.Indefinite)
             }

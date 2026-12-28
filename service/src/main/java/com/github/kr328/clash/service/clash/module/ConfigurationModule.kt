@@ -25,7 +25,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import java.util.*
 
-class ConfigurationModule(service: Service) : Module<ConfigurationModule.LoadException>(service) {
+class ConfigurationModule(
+    service: Service,
+    private val beforePublish: suspend () -> Unit = {},
+) : Module<ConfigurationModule.LoadException>(service) {
     data class LoadException(val message: String)
 
     private val store = ServiceStore(service)
@@ -227,6 +230,8 @@ class ConfigurationModule(service: Service) : Module<ConfigurationModule.LoadExc
                     fields = "cycle=$cycle profile=$profile",
                 )
 
+                stage = "prepare_network"
+                beforePublish()
                 stage = "publish_loaded_profile"
                 activeDebugStage = stage
                 StatusProvider.currentProfile = active.name

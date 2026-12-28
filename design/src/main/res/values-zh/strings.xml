@@ -300,4 +300,19 @@
     <string name="shortcut_start_long">启动 Clash 服务</string>
     <string name="shortcut_stop_short">停止 Clash</string>
     <string name="shortcut_stop_long">停止 Clash 服务</string>
+    <string name="run_mode">运行模式</string>
+    <string name="run_vpn">VPN</string>
+    <string name="run_root">Root（需要超级用户权限）</string>
+    <string name="run_proxy">仅代理</string>
+    <string name="root_network">Root 网络选项</string>
+    <string name="root_ipv6_summary">接管 IPv6 流量。关闭时阻止接管范围内的公网 IPv6 直连。</string>
+    <string name="tun_congestion_controller">拥塞控制算法（仅 MIPS）</string>
+    <string name="root_sharing">Root 共享代理</string>
+    <string name="share_wifi">Wi-Fi 热点共享代理</string>
+    <string name="share_usb">USB 共享代理</string>
+    <string name="sharing_summary">在系统设置中开启网络共享，连接设备无需配置。</string>
+    <string name="sharing_waiting">等待系统开启网络共享</string>
+    <string name="sharing_active">正在通过 Clash 代理共享设备</string>
+    <string name="sharing_failed">接管失败，当前使用系统共享，未经过代理。</string>
+    <string name="sharing_offload">共享加速仍在运行，当前未代理。请重新开启系统共享后重试。</string>
 </resources>

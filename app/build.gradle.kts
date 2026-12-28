@@ -8,6 +8,11 @@ plugins {
     id("com.android.application")
 }
 
+android {
+    // The root helper must be executable from the read-only nativeLibraryDir.
+    packaging.jniLibs.useLegacyPackaging = true
+}
+
 dependencies {
     compileOnly(project(":hideapi"))
 

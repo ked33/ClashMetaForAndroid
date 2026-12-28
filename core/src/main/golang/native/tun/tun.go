@@ -14,7 +14,19 @@ import (
 	"github.com/metacubex/mihomo/tunnel"
 )
 
-func Start(fd int, stack, gateway, portal, dns string) (io.Closer, error) {
+func controller(stack C.TUNStack, name string) string {
+	if stack != C.TunMips {
+		return ""
+	}
+	switch strings.ToLower(name) {
+	case "bbr", "bbr3", "reno":
+		return strings.ToLower(name)
+	default:
+		return "cubic"
+	}
+}
+
+func Start(fd int, stack, congestion, gateway, portal, dns string) (io.Closer, error) {
 	log.Debugln("TUN: fd = %d, stack = %s, gateway = %s, portal = %s, dns = %s", fd, stack, gateway, portal, dns)
 
 	tunStack, ok := C.StackTypeMapping[strings.ToLower(stack)]
@@ -52,16 +64,17 @@ func Start(fd int, stack, gateway, portal, dns string) (io.Closer, error) {
 	}
 
 	options := LC.Tun{
-		Enable:              true,
-		Device:              sing_tun.InterfaceName,
-		Stack:               tunStack,
-		DNSHijack:           dnsHijack,
-		AutoRoute:           false, // had set route in TunService.kt
-		AutoDetectInterface: false, // implements by VpnService::protect
-		Inet4Address:        prefix4,
-		Inet6Address:        prefix6,
-		MTU:                 9000, // private const val TUN_MTU = 9000 in TunService.kt
-		FileDescriptor:      fd,
+		Enable:               true,
+		Device:               sing_tun.InterfaceName,
+		Stack:                tunStack,
+		CongestionController: controller(tunStack, congestion),
+		DNSHijack:            dnsHijack,
+		AutoRoute:            false, // had set route in TunService.kt
+		AutoDetectInterface:  false, // implements by VpnService::protect
+		Inet4Address:         prefix4,
+		Inet6Address:         prefix6,
+		MTU:                  9000, // private const val TUN_MTU = 9000 in TunService.kt
+		FileDescriptor:       fd,
 	}
 
 	tunOptions, _ := json.Marshal(options)

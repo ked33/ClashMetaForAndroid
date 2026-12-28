@@ -5,14 +5,12 @@ import com.github.kr328.clash.common.store.Store
 import com.github.kr328.clash.common.store.asStoreProvider
 import com.github.kr328.clash.service.PreferenceProvider
 import com.github.kr328.clash.service.model.AccessControlMode
+import com.github.kr328.clash.service.model.Congestion
 import java.util.*
 
 class ServiceStore(context: Context) {
-    private val store = Store(
-        PreferenceProvider
-            .createSharedPreferencesFromContext(context)
-            .asStoreProvider()
-    )
+    internal val preferences = PreferenceProvider.createSharedPreferencesFromContext(context)
+    private val store = Store(preferences.asStoreProvider())
 
     var activeProfile: UUID? by store.typedString(
         key = "active_profile",
@@ -60,6 +58,14 @@ class ServiceStore(context: Context) {
         key = "tun_stack_mode",
         defaultValue = "mips"
     )
+
+    private var controller by store.string("tun_congestion_controller", "cubic")
+    var congestion: Congestion
+        get() = Congestion.resolve(controller)
+        set(value) { controller = value.id }
+
+    var shareWifi by store.boolean("root_share_wifi", false)
+    var shareUsb by store.boolean("root_share_usb", false)
 
     var dynamicNotification by store.boolean(
         key = "dynamic_notification",
