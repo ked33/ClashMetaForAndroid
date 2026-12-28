@@ -6,6 +6,7 @@
 struct config cfg;
 static unsigned remaining, batches, wifi_changes, usb_rules;
 static bool fail_delete, fail_usb_v6, fail_usb_pause;
+static bool ipv6_nat_available = true, ipv6_filter_available = true;
 static const char *tethered, *offload, *setting;
 static char states[3], policy[2048];
 static size_t dns_size;
@@ -53,7 +54,12 @@ int execute(char *out, size_t cap, const char *input, const char *const argv[]) 
         if (strstr(input, "-I OUTPUT")) dns_size = strlen(input);
         return 0;
     }
-    if (!strcmp(argv[0], IPT) || !strcmp(argv[0], IPT6)) return 0;
+    if (!strcmp(argv[0], IPT)) return 0;
+    if (!strcmp(argv[0], IPT6)) {
+        if (!strcmp(argv[4], "nat") && !ipv6_nat_available) return 1;
+        if (!strcmp(argv[4], "filter") && !ipv6_filter_available) return 1;
+        return 0;
+    }
     assert(!strcmp(argv[0], IP));
     if (!strcmp(argv[1], "-o")) {
         int idx = link_index(argv[5]);
@@ -113,6 +119,7 @@ int main(void) {
     assert(strstr(policy, "throw fc00::/7") && strstr(policy, "throw fe80::/10"));
     assert(strstr(policy, "unreachable default") && !strstr(policy, TUN_NAME));
     cfg.ipv6 = cfg.bypass = cfg.dns = true;
+    cfg.ipv6_nat = cfg.ipv6_filter = true;
     assert(add_routes(false));
     assert(strstr(policy, "throw 192.168.0.0/16") && strstr(policy, DNS4 " dev " TUN_NAME));
     assert(add_routes(true));
@@ -121,6 +128,12 @@ int main(void) {
     for (unsigned i = 0; i < cfg.count; ++i)
         cfg.uid[i].first = cfg.uid[i].last = 2000000000U + 2*i;
     assert(dns_output(true) && dns_size > 240 * MAX_RANGES);
+    ipv6_nat_available = false;
+    assert(probe_table(IPT6, "nat") == TABLE_MISSING);
+    cfg.ipv6_nat = false;
+    dns_size = 0;
+    assert(dns_output(true) && dns_size == 0);
+    cfg.ipv6_nat = true;
     remaining = MAX_RANGES;
     fail_delete = true;
     assert(!remove_rules("-4", table, false) && remaining == MAX_RANGES);
@@ -146,6 +159,10 @@ int main(void) {
     assert(wifi_changes == 2 && !usb_rules);
     expect(0, "00");
     assert(wifi_changes == 4);
+
+    cfg.ipv6_nat = false;
+    expect(3, "22");
+    cfg.ipv6_nat = true;
 
     offload = "Offload HALs started";
     expect(1, "40");

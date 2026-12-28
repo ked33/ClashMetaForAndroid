@@ -22,6 +22,21 @@ bool route_conflict;
 static bool owned;
 static const char *families[] = {"-4", "-6"};
 
+enum table_probe_result {
+    TABLE_AVAILABLE,
+    TABLE_MISSING,
+    TABLE_ERROR,
+};
+
+static enum table_probe_result probe_table(const char *tool, const char *type) {
+    int status = execute(NULL, 0, NULL,
+                         (const char *const[]){tool, "-w", "2", "-t", type, "-S", NULL});
+
+    if (status == 0) return TABLE_AVAILABLE;
+    if (status == 1) return TABLE_MISSING;
+    return TABLE_ERROR;
+}
+
 bool restore(bool v6, const char *data) {
     const char *cmd = v6 ? "/system/bin/ip6tables-restore" : "/system/bin/iptables-restore";
     return execute(NULL, 0, data, (const char *const[]){cmd, "-w", "2", "--noflush", NULL}) == 0;
@@ -42,8 +57,10 @@ bool remove_chains(const char *suffix) {
     for (int i = 0; i < 2; ++i) {
         if (i && !cfg.ipv6) break;
         const char *tool = i ? IPT6 : IPT;
-        clean &= chain_remove(tool, "nat", "PREROUTING", suffix);
-        clean &= chain_remove(tool, "filter", "FORWARD", suffix);
+        if (!i || cfg.ipv6_nat)
+            clean &= chain_remove(tool, "nat", "PREROUTING", suffix);
+        if (!i || cfg.ipv6_filter)
+            clean &= chain_remove(tool, "filter", "FORWARD", suffix);
     }
     return clean;
 }
@@ -104,10 +121,12 @@ static bool remove_owned(bool ipv6) {
         const char *tool = i ? IPT6 : IPT;
         clean &= remove_rules(family, table, false);
         clean &= remove_rules(family, replies, true);
-        if (!i || ipv6) {
+        if (!i || (ipv6 && cfg.ipv6_nat)) {
             clean &= chain_remove(tool, "nat", "OUTPUT", "D");
             clean &= chain_remove(tool, "nat", "PREROUTING", "W");
             clean &= chain_remove(tool, "nat", "PREROUTING", "U");
+        }
+        if (!i || (ipv6 && cfg.ipv6_filter)) {
             clean &= chain_remove(tool, "filter", "FORWARD", "W");
             clean &= chain_remove(tool, "filter", "FORWARD", "U");
         }
@@ -180,7 +199,26 @@ static bool claim(uid_t uid) {
         if (read(bootfd, boot, 36) != 36) boot[0] = 0;
         close(bootfd);
     }
+    cfg.ipv6_nat = false;
+    cfg.ipv6_filter = false;
+    enum table_probe_result nat = probe_table(IPT6, "nat");
+    enum table_probe_result filter = probe_table(IPT6, "filter");
+    if (cfg.ipv6 && (nat == TABLE_ERROR || filter == TABLE_ERROR)) return false;
+    cfg.ipv6_nat = nat == TABLE_AVAILABLE;
+    cfg.ipv6_filter = filter == TABLE_AVAILABLE;
+#ifdef __ANDROID__
+    if (cfg.ipv6) {
+        if (!cfg.ipv6_nat)
+            __android_log_print(ANDROID_LOG_WARN, LOG_TAG,
+                                "IPv6 nat table unavailable, using TUN DNS hijacking");
+        if (!cfg.ipv6_filter)
+            __android_log_print(ANDROID_LOG_WARN, LOG_TAG,
+                                "IPv6 filter table unavailable, IPv6 tethering disabled");
+    }
+#endif
+
     if (!recover_previous(boot)) return false;
+
     for (int i = 0; i < 2; ++i) {
         char output[65536], match[48];
         if (!capture(output, IP, families[i], "rule", "list") ||
@@ -193,6 +231,7 @@ static bool claim(uid_t uid) {
         }
         if (i && !cfg.ipv6) continue;
         for (int filter = 0; filter < 2; ++filter) {
+            if (i && !(filter ? cfg.ipv6_filter : cfg.ipv6_nat)) continue;
             if (!capture(output, i ? IPT6 : IPT, "-w", "2", "-t", filter ? "filter" : "nat", "-S")) return false;
             snprintf(match, sizeof(match), "-N %s", prefix);
             if (strlen(output) == sizeof(output)-1) return false;
@@ -243,7 +282,8 @@ bool prepare_network(uid_t uid) {
 }
 
 static bool dns_output(bool v6) {
-    if (!cfg.dns || !cfg.count || (v6 && !cfg.ipv6)) return true;
+    // IPv6 DNS is hijacked by the TUN listener when the kernel has no nat table.
+    if (!cfg.dns || !cfg.count || (v6 && (!cfg.ipv6 || !cfg.ipv6_nat))) return true;
     // Two rules per interval, including 10-digit UIDs and the IPv6 destination.
     size_t size = 512 + cfg.count * 2 * 160;
     char *rules = malloc(size);

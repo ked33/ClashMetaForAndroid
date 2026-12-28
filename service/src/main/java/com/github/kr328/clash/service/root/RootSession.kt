@@ -191,7 +191,13 @@ internal class RootSession(private val service: Service, private val store: Serv
                 fd, stack, congestion,
                 if (ipv6) "172.19.0.1/30,fdfe:dcba:9876::1/126" else "172.19.0.1/30",
                 if (ipv6) "172.19.0.2,fdfe:dcba:9876::2" else "172.19.0.2",
-                if (store.dnsHijacking) "0.0.0.0" else if (ipv6) "172.19.0.2,fdfe:dcba:9876::2" else "172.19.0.2",
+                if (store.dnsHijacking) {
+                    "0.0.0.0" + if (ipv6) ",::" else ""
+                } else if (ipv6) {
+                    "172.19.0.2,fdfe:dcba:9876::2"
+                } else {
+                    "172.19.0.2"
+                },
                 markSocket = null,
                 querySocketUid = uidLookup::query,
             )

@@ -227,10 +227,18 @@ static bool addresses(struct downstream *d) {
     return ipv4;
 }
 
+static bool has_family(const struct downstream *d, bool v6) {
+    for (unsigned i = 0; i < d->count; ++i)
+        if ((strchr(d->cidr[i], ':') != NULL) == v6) return true;
+    return false;
+}
+
 static bool firewall(const struct downstream *d, int type, bool v6) {
     char rules[2048], chain[32];
     snprintf(chain, sizeof(chain), "%s%s", prefix, suffix[type]);
     if (v6 && !cfg.ipv6) return true; // the policy table rejects public IPv6
+    if (v6 && !has_family(d, true)) return true;
+    if (v6 && !cfg.ipv6_filter) return false;
     snprintf(rules, sizeof(rules),
         "*filter\n:%s - [0:0]\n"
         "-A %s -i %s -o " TUN_NAME " -j ACCEPT\n"
@@ -238,8 +246,9 @@ static bool firewall(const struct downstream *d, int type, bool v6) {
         "-I FORWARD 1 -j %s\nCOMMIT\n",
         chain, chain, d->name, chain, d->name, chain);
     if (!restore(v6, rules)) return false;
-    if (!cfg.dns) return true;
-    // DNAT also catches Android's gateway DNS, which would otherwise be delivered locally.
+    if (!cfg.dns || (v6 && !cfg.ipv6_nat)) return true;
+    // IPv6 DNS uses the TUN fallback when the kernel has no IPv6 nat table.
+    // IPv4 DNAT also catches Android's gateway DNS, which would otherwise be delivered locally.
     snprintf(rules, sizeof(rules),
         "*nat\n:%s - [0:0]\n"
         "-A %s -i %s -p udp --dport 53 -j DNAT --to-destination %s\n"

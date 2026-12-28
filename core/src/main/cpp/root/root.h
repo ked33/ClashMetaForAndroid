@@ -19,6 +19,7 @@
 struct uid_range { uint32_t first, last; };
 struct config {
     bool ipv6, bypass, dns;
+    bool ipv6_nat, ipv6_filter;
     unsigned count;
     struct uid_range uid[MAX_RANGES];
 };
