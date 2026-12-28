@@ -303,7 +303,6 @@
     <string name="run_mode">运行模式</string>
     <string name="run_vpn">VPN</string>
     <string name="run_root">Root（需要超级用户权限）</string>
-    <string name="root_mode_active">Root 模式已启用</string>
     <string name="root_network">Root 网络选项</string>
     <string name="root_ipv6_summary">接管 IPv6 流量。关闭时阻止接管范围内的公网 IPv6 直连。</string>
     <string name="tun_congestion_controller">拥塞控制算法（仅 MIPS）</string>

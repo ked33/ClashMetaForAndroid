@@ -78,20 +78,6 @@
                         android:layout_height="wrap_content"
                         android:text="@string/application_name"
                         android:textAppearance="@style/TextAppearance.MaterialComponents.Headline6" />
-
-                    <Space
-                        android:layout_width="0dp"
-                        android:layout_height="1dp"
-                        android:layout_weight="1" />
-
-                    <ImageView
-                        android:id="@+id/activity_bar_root_indicator"
-                        android:layout_width="@dimen/item_tailing_component_size"
-                        android:layout_height="@dimen/item_tailing_component_size"
-                        android:contentDescription="@string/root_mode_active"
-                        android:padding="@dimen/toolbar_image_action_padding"
-                        android:src="@drawable/ic_baseline_vpn_lock"
-                        android:visibility="gone" />
                 </LinearLayout>
 
                 <com.github.kr328.clash.design.view.LargeActionCard

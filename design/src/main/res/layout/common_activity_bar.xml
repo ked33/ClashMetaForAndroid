@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:layout_width="match_parent"
+    android:layout_width="wrap_content"
     android:layout_height="wrap_content"
     android:gravity="center_vertical"
     android:minHeight="@dimen/toolbar_height"
@@ -25,19 +25,4 @@
         android:ellipsize="end"
         android:maxLines="1"
         android:textAppearance="@style/TextAppearance.MaterialComponents.Headline6" />
-
-    <Space
-        android:layout_width="0dp"
-        android:layout_height="1dp"
-        android:layout_weight="1" />
-
-    <ImageView
-        android:id="@+id/activity_bar_root_indicator"
-        android:layout_width="@dimen/item_tailing_component_size"
-        android:layout_height="@dimen/item_tailing_component_size"
-        android:layout_marginStart="@dimen/item_midden_margin"
-        android:contentDescription="@string/root_mode_active"
-        android:padding="@dimen/toolbar_image_action_padding"
-        android:src="@drawable/ic_baseline_vpn_lock"
-        android:visibility="gone" />
 </LinearLayout>
