@@ -20,6 +20,7 @@ import com.github.kr328.clash.design.ui.DayNight
 import com.github.kr328.clash.design.util.resolveThemedBoolean
 import com.github.kr328.clash.design.util.resolveThemedColor
 import com.github.kr328.clash.design.util.showExceptionToast
+import com.github.kr328.clash.service.model.RunMode
 import com.github.kr328.clash.remote.Broadcasts
 import com.github.kr328.clash.remote.Remote
 import com.github.kr328.clash.util.ActivityResultLifecycle
@@ -46,6 +47,7 @@ abstract class BaseActivity<D : Design<*>> : AppCompatActivity(),
             field = value
             if (value != null) {
                 setContentView(value.root)
+                refreshRootModeIndicator()
             } else {
                 setContentView(View(this))
             }
@@ -104,6 +106,7 @@ abstract class BaseActivity<D : Design<*>> : AppCompatActivity(),
         super.onStart()
         activityStarted = true
         Remote.broadcasts.addObserver(this)
+        refreshRootModeIndicator()
         events.trySend(Event.ActivityStart)
     }
 
@@ -175,14 +178,17 @@ abstract class BaseActivity<D : Design<*>> : AppCompatActivity(),
     }
 
     override fun onServiceRecreated() {
+        refreshRootModeIndicator()
         events.trySend(Event.ServiceRecreated)
     }
 
     override fun onStarted() {
+        refreshRootModeIndicator()
         events.trySend(Event.ClashStart)
     }
 
     override fun onStopped(cause: String?) {
+        refreshRootModeIndicator()
         events.trySend(Event.ClashStop)
 
         if (cause != null && activityStarted) {
@@ -197,6 +203,16 @@ abstract class BaseActivity<D : Design<*>> : AppCompatActivity(),
             DarkMode.Auto -> if (config.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES) DayNight.Night else DayNight.Day
             DarkMode.ForceLight -> DayNight.Day
             DarkMode.ForceDark -> DayNight.Night
+        }
+    }
+
+    private fun refreshRootModeIndicator() {
+        val indicator = design?.root?.findViewById<View>(DesignR.id.activity_bar_root_indicator)
+            ?: return
+        indicator.visibility = if (clashRunning && uiStore.runMode == RunMode.ROOT) {
+            View.VISIBLE
+        } else {
+            View.GONE
         }
     }
 

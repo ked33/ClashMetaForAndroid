@@ -394,6 +394,7 @@
     <string name="run_mode">Run mode</string>
     <string name="run_vpn">VPN</string>
     <string name="run_root">Root (requires superuser access)</string>
+    <string name="root_mode_active">Root mode is active</string>
     <string name="root_network">Root network options</string>
     <string name="root_ipv6_summary">Route IPv6 through the tunnel. When off, block public IPv6 for selected traffic.</string>
     <string name="tun_congestion_controller">TCP congestion control (MIPS only)</string>
