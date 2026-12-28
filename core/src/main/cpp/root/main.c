@@ -167,6 +167,19 @@ static int64_t now_ms(void) {
     return t.tv_sec * 1000LL + t.tv_nsec / 1000000;
 }
 
+// Low two bits are the sharing mask. Bit 2 carries the default interface only
+// when that link offers an IPv4 resolver alongside scoped IPv6 DNS.
+static bool read_policy(int fd, uint8_t *mask, char *iface) {
+    if (!read_full(fd, mask, 1) || *mask > 7) return false;
+    iface[0] = 0;
+    if (*mask & 4) {
+        if (!cfg.dns || !cfg.count || !read_full(fd, iface, IFNAMSIZ) || !iface[0] || iface[IFNAMSIZ-1] ||
+            !strcmp(iface, "lo") || !strcmp(iface, TUN_NAME)) return false;
+        *mask &= 3;
+    }
+    return true;
+}
+
 static void serve(int fd, int monitor, uint8_t mask) {
     struct pollfd fds[] = {{fd, POLLIN, 0}, {monitor, POLLIN, 0}};
     int64_t next = 0;
@@ -181,8 +194,14 @@ static void serve(int fd, int monitor, uint8_t mask) {
         }
         if (poll(fds, 2, (int)wait) < 0) break;
         if (fds[0].revents) {
-            if (!read_full(fd, &mask, 1) || mask > 3 || !update_sharing(fd, mask)) break;
-            next = 0;
+            char iface[IFNAMSIZ];
+            uint8_t updated;
+            if (!read_policy(fd, &updated, iface) || !update_dns_retry(iface)) break;
+            if (mask != updated) {
+                mask = updated;
+                if (!update_sharing(fd, mask)) break;
+                next = 0;
+            }
         }
         if (fds[1].revents && watch_update(monitor) && mask) {
             // Coalesce netd bursts. TetheredState can be published after the link address.
@@ -215,6 +234,7 @@ int main(int argc, char **argv) {
     int monitor = watch_links();
     pthread_t thread;
     uint8_t mask;
+    char iface[IFNAMSIZ];
     const char *stage = "network preparation";
     if (monitor < 0 || !prepare_network(uid)) {
         if (route_conflict) send_full(fd, "C", 1);
@@ -222,9 +242,9 @@ int main(int argc, char **argv) {
     }
     stage = "TUN transfer";
     if (pthread_create(&thread, NULL, uid_server, &diag) ||
-        !transfer(fd, tun) || !read_full(fd, &mask, 1) || mask > 3) goto cleanup;
+        !transfer(fd, tun) || !read_policy(fd, &mask, iface)) goto cleanup;
     stage = "routing policy";
-    if (!activate_routes() || !send_full(fd, "R", 1)) goto cleanup;
+    if (!activate_routes() || !update_dns_retry(iface) || !send_full(fd, "R", 1)) goto cleanup;
     stage = NULL;
     serve(fd, monitor, mask);
 cleanup:

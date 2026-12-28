@@ -132,7 +132,7 @@ target_link_libraries(bridge log clash)
 
 # Package a PIE executable at a native library path owned by the package manager.
 # AGP collects shared library targets but does not install executable targets.
-set(ROOT_SOURCES root/main.c root/network.c root/sharing.c root/offload.c root/owner.c)
+set(ROOT_SOURCES root/main.c root/network.c root/dns.c root/sharing.c root/offload.c root/owner.c)
 add_executable(cmfa_helper ${ROOT_SOURCES})
 target_compile_definitions(cmfa_helper PRIVATE _GNU_SOURCE)
 target_compile_options(cmfa_helper PRIVATE -Wall -Wextra -Werror=implicit-function-declaration)

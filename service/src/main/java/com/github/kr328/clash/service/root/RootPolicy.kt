@@ -1,6 +1,27 @@
 package com.github.kr328.clash.service.root
 
 import com.github.kr328.clash.service.model.AccessControlMode
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
+
+/** Never disable the only resolver on a link or change Android Private DNS. */
+internal fun dnsRetryInterface(
+    iface: String?,
+    servers: List<InetAddress>,
+    privateDns: Boolean,
+): String? {
+    if (privateDns || iface.isNullOrEmpty() || iface == "lo" || iface == "cmfa0" ||
+        iface.length >= 16 || iface.any { it.code !in 33..126 }) return null
+    if (servers.none { it is Inet6Address && it.isLinkLocalAddress }) return null
+    // A broadcast, reserved or loopback address cannot provide a unicast fallback.
+    return iface.takeIf {
+        servers.any { server ->
+            server is Inet4Address && !server.isLoopbackAddress &&
+                (server.address[0].toInt() and 0xff) in 1..223
+        }
+    }
+}
 
 /** The TUN listener also handles port 53 traffic routed to it without DNAT. */
 internal fun rootDnsAddresses(ipv6: Boolean, hijack: Boolean): String = when {

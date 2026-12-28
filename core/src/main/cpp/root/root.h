@@ -15,6 +15,8 @@
 #define LOG_TAG "CMFA-Root"
 #define DNS4 "172.19.0.2"
 #define DNS6 "fdfe:dcba:9876::2"
+#define DNS_RETRY_PRIORITY 14558
+#define DNS_LOOKUP_PRIORITY 14559
 
 struct uid_range { uint32_t first, last; };
 struct ip6_tables { bool nat, filter; };
@@ -39,6 +41,10 @@ bool restore(bool v6, const char *data);
 int create_tun(void);
 bool prepare_network(uid_t uid);
 bool activate_routes(void);
+enum dns_result { DNS_ERROR, DNS_LEGACY, DNS_READY };
+enum dns_result install_dns_rules(bool v6, uint32_t id);
+bool set_dns_retry(uint32_t id, const char *iface, bool enable);
+bool update_dns_retry(const char *iface);
 bool cleanup_network(void);
 int watch_links(void);
 int link_index(const char *iface);

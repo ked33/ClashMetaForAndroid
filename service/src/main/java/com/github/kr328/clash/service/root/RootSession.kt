@@ -3,11 +3,13 @@ package com.github.kr328.clash.service.root
 import android.app.Service
 import android.content.SharedPreferences
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.LocalServerSocket
 import android.net.LocalSocket
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
@@ -141,6 +143,18 @@ internal class RootSession(private val service: Service, private val store: Serv
 
     private fun sharingMask() = (if (store.shareWifi) 1 else 0) or (if (store.shareUsb) 2 else 0)
 
+    private fun writePolicy(output: DataOutputStream, observeDns: Boolean) {
+        val link = if (observeDns && Build.VERSION.SDK_INT >= 24)
+            network.activeNetwork?.let(network::getLinkProperties) else null
+        val iface = link?.let {
+            dnsRetryInterface(it.interfaceName, it.dnsServers,
+                Build.VERSION.SDK_INT >= 28 && it.isPrivateDnsActive)
+        }
+        output.writeByte(sharingMask() or (if (iface != null) 4 else 0))
+        if (iface != null) output.write(iface.toByteArray(Charsets.US_ASCII).copyOf(16))
+        output.flush()
+    }
+
     private suspend fun attach(socket: LocalSocket, diag: LocalSocket) = coroutineScope {
         val input = DataInputStream(socket.inputStream)
         val output = DataOutputStream(socket.outputStream.buffered())
@@ -153,6 +167,20 @@ internal class RootSession(private val service: Service, private val store: Serv
         }.toSet()
         val ranges = uidRanges(Process.myUid(), store.accessControlMode, apps)
         val changes = Channel<Unit>(Channel.CONFLATED)
+        // Re-read the current default link in the writer. A queued callback may
+        // refer to a link which has already been replaced or lost.
+        val dnsCallback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                changes.trySend(Unit)
+            }
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                changes.trySend(Unit)
+            }
+            override fun onLost(network: Network) {
+                changes.trySend(Unit)
+            }
+        }
+        var observing = false
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             if (key == "root_share_wifi" || key == "root_share_usb") changes.trySend(Unit)
         }
@@ -199,16 +227,18 @@ internal class RootSession(private val service: Service, private val store: Serv
             attached = true
             ensureActive()
             // Only publish routes once the Go listener is reading the descriptor.
-            output.writeByte(sharingMask())
-            output.flush()
+            if (dnsHijacking && ranges.isNotEmpty() && Build.VERSION.SDK_INT >= 24) {
+                network.registerDefaultNetworkCallback(dnsCallback)
+                observing = true
+            }
+            writePolicy(output, observing)
             check(input.read() == 'R'.code) { failed }
             socket.soTimeout = 0
             service.sendClashStarted()
             connected.complete(Unit)
             launch {
                 for (ignored in changes) {
-                    output.writeByte(sharingMask())
-                    output.flush()
+                    writePolicy(output, observing)
                 }
             }
             while (isActive) {
@@ -223,6 +253,7 @@ internal class RootSession(private val service: Service, private val store: Serv
             if (e is RouteConflict) throw e
             throw IllegalStateException(failed, e)
         } finally {
+            if (observing) runCatching { network.unregisterNetworkCallback(dnsCallback) }
             store.preferences.unregisterOnSharedPreferenceChangeListener(listener)
             changes.close()
             interrupt.cancel()
