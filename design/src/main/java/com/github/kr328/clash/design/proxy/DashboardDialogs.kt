@@ -96,12 +96,15 @@ internal class DashboardDialogs(private val page: ProxyDesign) {
         val width = body.field(R.string.dash_min_width, prefs.width.takeIf { it > 0 }?.toString().orEmpty(), number = true)
         width.hint = prefs.minWidth.toString()
         val timeout = body.field(R.string.dash_timeout, prefs.timeout.toString(), number = true)
+        val concurrency = body.field(R.string.dash_concurrency, prefs.concurrency.toString(), number = true)
         val url = body.field(R.string.dash_test_url, prefs.url)
         form(R.string.dash_settings, body) {
             val dp = if (width.text.isBlank()) 0 else width.text.toString().toIntOrNull()
                 ?.takeIf { it in 80..600 } ?: return@form width.invalid()
             val ms = timeout.text.toString().toIntOrNull()?.takeIf { it in 250..60000 }
                 ?: return@form timeout.invalid()
+            val limit = concurrency.text.toString().toIntOrNull()?.takeIf { it in TEST_CONCURRENCY_RANGE }
+                ?: return@form concurrency.invalid()
             val address = url.text.toString().trim()
             if (address.isNotEmpty()) {
                 val uri = runCatching { URI(address) }.getOrNull()
@@ -128,6 +131,7 @@ internal class DashboardDialogs(private val page: ProxyDesign) {
             prefs.folderMode = folderMode.selectedItemPosition
             prefs.width = dp
             prefs.timeout = ms
+            prefs.concurrency = limit
             prefs.url = address
             page.settingsChanged()
             true

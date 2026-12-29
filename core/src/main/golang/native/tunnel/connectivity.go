@@ -14,6 +14,7 @@ import (
 	C "github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/constant/provider"
 	"github.com/metacubex/mihomo/tunnel"
+	"golang.org/x/sync/semaphore"
 )
 
 type testOptions struct {
@@ -35,10 +36,11 @@ func groupTestOptions(g outboundgroup.ProxyGroup) (testOptions, error) {
 }
 
 type TestSettings struct {
-	Provider bool   `json:"provider"`
-	All      bool   `json:"all"`
-	URL      string `json:"url"`
-	Timeout  int    `json:"timeout"`
+	Provider    bool   `json:"provider"`
+	All         bool   `json:"all"`
+	URL         string `json:"url"`
+	Timeout     int    `json:"timeout"`
+	Concurrency int    `json:"concurrency"`
 }
 
 func globalNodes() []C.Proxy {
@@ -65,8 +67,37 @@ func globalNodes() []C.Proxy {
 	return nodes
 }
 
-// Bound simultaneous dials across groups, providers and individual tests.
-var manualSlots = make(chan struct{}, 5)
+const maxTestConcurrency = 30
+
+// Groups, providers and individual tests share one pool, even across settings changes.
+var manualSlots = newTestSlots()
+
+type testSlots struct {
+	*semaphore.Weighted
+	mu    sync.Mutex
+	limit int
+}
+
+func newTestSlots() *testSlots {
+	return &testSlots{Weighted: semaphore.NewWeighted(maxTestConcurrency), limit: maxTestConcurrency}
+}
+
+func (s *testSlots) setLimit(limit int) int {
+	if limit < 1 || limit > maxTestConcurrency {
+		limit = 10
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// Reserve unused slots. Lowering the limit waits for running tests to release
+	// their slots without interrupting them or starting any new node's timeout.
+	if reserve := int64(s.limit - limit); reserve > 0 {
+		_ = s.Acquire(context.Background(), reserve)
+	} else if reserve < 0 {
+		s.Release(-reserve)
+	}
+	s.limit = limit
+	return limit
+}
 
 // Only active whole-group checks need a separate ordering from historical delays.
 var activeGroupTests sync.Map // group name -> *groupTest
@@ -139,6 +170,7 @@ func HealthCheck(name string, report func([]progress.Delay) bool, target *string
 	if timeout < 250 || timeout > 60000 {
 		timeout = 5000
 	}
+	concurrency := manualSlots.setLimit(settings.Concurrency)
 	if report != nil && target == nil && !settings.All && !settings.Provider {
 		test := &groupTest{delays: make(map[string]int), total: len(list)}
 		activeGroupTests.Store(name, test)
@@ -154,20 +186,18 @@ func HealthCheck(name string, report func([]progress.Delay) bool, target *string
 	results := make(chan progress.Delay, 64)
 	work := make(chan C.Proxy)
 	var wg sync.WaitGroup
-	for i := 0; i < cap(manualSlots) && i < len(list); i++ {
+	for i := 0; i < concurrency && i < len(list); i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for p := range work {
-				select {
-				case manualSlots <- struct{}{}:
-				case <-ctx.Done():
+				if err := manualSlots.Acquire(ctx, 1); err != nil {
 					return
 				}
 				test, stop := context.WithTimeout(ctx, time.Duration(timeout)*time.Millisecond)
 				_, err := p.URLTest(test, options.TestURL, expected)
 				stop()
-				<-manualSlots
+				manualSlots.Release(1)
 				delay := 0
 				if err == nil && p.LastDelayForTestUrl(options.TestURL) != 65535 {
 					delay = average(p.DelayHistory())

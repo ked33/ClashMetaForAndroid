@@ -53,6 +53,7 @@
     <string name="dash_final">Show final outbound</string>
     <string name="dash_global_mode">Show GLOBAL by mode</string>
     <string name="dash_timeout">Node timeout (ms)</string>
+    <string name="dash_concurrency">Test concurrency (1–30)</string>
     <string name="dash_test_url">Test URL (blank for core default)</string>
     <string name="dash_back">Back</string>
     <string name="dash_drag">Reorder groups</string>

@@ -53,6 +53,7 @@
     <string name="dash_final">显示最终出口</string>
     <string name="dash_global_mode">根据模式显示 GLOBAL</string>
     <string name="dash_timeout">单节点超时 (ms)</string>
+    <string name="dash_concurrency">测速并发数 (1～30)</string>
     <string name="dash_test_url">测速地址，留空使用内核默认值</string>
     <string name="dash_back">返回</string>
     <string name="dash_drag">拖拽调整分组位置</string>

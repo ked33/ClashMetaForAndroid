@@ -11,6 +11,8 @@ import org.json.JSONObject
 import java.util.UUID
 
 internal const val FULL_NODE_NAME_LINES = 0
+internal val TEST_CONCURRENCY_RANGE = 1..30
+private const val DEFAULT_TEST_CONCURRENCY = 10
 
 internal data class Folder(
     val id: String = UUID.randomUUID().toString(),
@@ -66,6 +68,8 @@ internal class DashboardPreferences(context: Context, profile: String, legacy: U
     var nodeSearch = flag("nodeSearch")
     var providerSearch = flag("providerSearch", true)
     var timeout = prefs.getInt("timeout", 5000)
+    var concurrency = prefs.getInt("concurrency", DEFAULT_TEST_CONCURRENCY)
+        .takeIf { it in TEST_CONCURRENCY_RANGE } ?: DEFAULT_TEST_CONCURRENCY
     var url = string("url")
     var order = array("order").strings()
     var sort = prefs.getString("sort", when (legacy.proxySort) {
@@ -113,6 +117,7 @@ internal class DashboardPreferences(context: Context, profile: String, legacy: U
         putBoolean("nodeSearch", nodeSearch)
         putBoolean("providerSearch", providerSearch)
         putInt("timeout", timeout)
+        putInt("concurrency", concurrency)
         putString("url", url)
         putString("sort", sort)
         putInt("folderMode", folderMode)

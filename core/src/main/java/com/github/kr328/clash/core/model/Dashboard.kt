@@ -81,6 +81,7 @@ data class TestSettings(
     val all: Boolean,
     val url: String,
     val timeout: Int,
+    val concurrency: Int,
 ) {
     fun encode(): String = Json.encodeToString(serializer(), this)
 }

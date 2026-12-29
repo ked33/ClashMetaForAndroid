@@ -574,7 +574,13 @@ class ProxyDesign(
             } else delays[source]?.remove(test.node)
         }
         running.add(test)
-        val settings = TestSettings(source?.provider == true,source == null,prefs.url,prefs.timeout)
+        val settings = TestSettings(
+            provider = source?.provider == true,
+            all = source == null,
+            url = prefs.url,
+            timeout = prefs.timeout,
+            concurrency = prefs.concurrency,
+        )
         requests.trySend(Request.TestNodes(source?.name,test.node,settings,automatic))
         redraw()
     }
