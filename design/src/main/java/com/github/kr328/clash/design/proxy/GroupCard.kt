@@ -34,9 +34,15 @@ internal class GroupCard(
     private val header = FrameLayout(c)
     private val lines = c.column()
     private val title = style.label(16)
+    private val titleLine = if (overlay) FrameLayout(c).apply { addView(title, WRAP, WRAP) } else title
     private val detail = style.label(11, style.muted)
     private val icon = ImageView(c)
     private val details = c.row()
+    private val progress = if (overlay) style.label(12, style.primary).apply {
+        minimumWidth = c.dp(40)
+        gravity = Gravity.CENTER
+        visible(false)
+    } else null
     private val status = c.row()
     private val now = style.label(12)
     private val speed = style.label(12, style.muted)
@@ -69,11 +75,20 @@ internal class GroupCard(
     private var opened = false
 
     init {
+        if (overlay) {
+            // Include the outer edges and the gap above the grid in the header's hit area.
+            root.setPadding(0, 0, 0, c.dp(8))
+            header.pad(8)
+        }
         root.addView(header, MATCH, WRAP)
         header.addView(lines, MATCH, WRAP)
         header.addView(icon, FrameLayout.LayoutParams(c.dp(40), c.dp(40), Gravity.END or Gravity.TOP))
-        lines.addView(title, MATCH, WRAP)
-        lines.addView(details, LinearLayout.LayoutParams(MATCH, WRAP, 1f))
+        lines.addView(titleLine, MATCH, WRAP)
+        val middle = if (progress == null) details else c.row().apply {
+            addView(details, stretch())
+            addView(progress, WRAP, WRAP)
+        }
+        lines.addView(middle, LinearLayout.LayoutParams(MATCH, WRAP, 1f))
         details.addView(detail, WRAP, WRAP)
         details.addView(search, c.dp(28), c.dp(28))
         search.pad(6)
@@ -81,31 +96,36 @@ internal class GroupCard(
         status.addView(visibility, WRAP, c.dp(24))
         visibility.minHeight = 0
         visibility.pad(4,0)
-        status.addView(now, stretch())
+        val selection = if (overlay) FrameLayout(c).apply { addView(now, WRAP, WRAP) } else now
+        status.addView(selection, stretch())
         status.addView(speed)
         status.addView(latency, c.dp(40), c.dp(20))
         header.isFocusable = true
         header.setOnClickListener {
-            if (overlay) page.closePanel() else page.toggle(source, root)
+            if (overlay) test(null) else page.toggle(source, root)
         }
         header.setOnLongClickListener {
             if (!page.dragging) test(null)
             true
         }
-        title.setOnClickListener { header.performClick() }
+        title.setOnClickListener { toggle() }
         title.setOnLongClickListener {
             Toast.makeText(c, row.name, Toast.LENGTH_SHORT).show()
             true
         }
         now.setOnClickListener {
             if (page.groups.containsKey(row.now)) page.openChain(row.name, root)
-            else header.performClick()
+            else toggle()
         }
         now.setOnLongClickListener {
             if (row.automatic && row.fixed) page.clearFixed(source)
             else Toast.makeText(c, row.now, Toast.LENGTH_SHORT).show()
             true
         }
+    }
+
+    private fun toggle() {
+        if (overlay) page.closePanel() else page.toggle(source, root)
     }
 
     private fun select(name: String) {
@@ -127,7 +147,7 @@ internal class GroupCard(
         row = data
         compact = dual && !overlay
         opened = expand || overlay
-        root.pad(if (compact || overlay) 8 else 16)
+        if (!overlay) root.pad(if (compact) 8 else 16)
         lines.minimumHeight = c.dp(if (key.provider) 0 else 72)
         title.text = row.name
         detail.text = row.type.uppercase() + " · " + row.available + "/" + row.count
@@ -152,11 +172,8 @@ internal class GroupCard(
             if (row.fixed) append(", ").append(c.getString(R.string.dash_automatic))
         }
         speed.visible(!compact && !key.provider)
-        drawLatency()
         val hasIcon = prefs.icons && data.icon && !key.provider
-        title.setPaddingRelative(0,0,if (hasIcon) c.dp(44) else 0,0)
-        details.setPaddingRelative(0,0,if (hasIcon) c.dp(44) else 0,0)
-        icon.visible(hasIcon)
+        drawLatency()
         if (!hasIcon) {
             iconJob?.cancel()
             iconName = ""
@@ -175,6 +192,16 @@ internal class GroupCard(
     }
 
     fun drawLatency() {
+        if (progress != null) {
+            val label = page.groupTestLabel(source, row.count)
+            if (label != null && progress.text != label) progress.text = label
+            progress.visible(label != null)
+        }
+        val showIcon = prefs.icons && row.icon && !source.provider && progress?.visibility != View.VISIBLE
+        icon.visible(showIcon)
+        val inset = if (showIcon) c.dp(44) else 0
+        titleLine.setPaddingRelative(0,0,inset,0)
+        details.setPaddingRelative(0,0,inset,0)
         val measured = page.latest(source, row.now)
         val busy = page.isGroupTesting(source) && measured == null
         val delay = measured ?: row.delay
@@ -272,12 +299,12 @@ internal class GroupCard(
     private fun bindGrid() {
         if (!opened) return
         val child = grid ?: NodeGrid(style,page.pages,prefs,overlay,::select,::test,
-            { page.latest(source,it) }, { page.isNodeTesting(source,it) }).also {
+            { page.latest(source,it) }, { page.isNodeTesting(source,it) }, { page.groupDelays(source) }).also {
             grid = it
             root.addView(it.view, LinearLayout.LayoutParams(MATCH,c.dp(68),if (overlay) 1f else 0f).apply {
-                topMargin = c.dp(8)
-                marginStart = -c.dp(4)
-                marginEnd = -c.dp(4)
+                topMargin = if (overlay) 0 else c.dp(8)
+                marginStart = c.dp(if (overlay) 4 else -4)
+                marginEnd = marginStart
             })
         }
         child.bind(row, DashboardQuery("nodes",source.name,provider=source.provider,

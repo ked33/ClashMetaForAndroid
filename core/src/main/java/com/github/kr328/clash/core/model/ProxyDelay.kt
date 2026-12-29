@@ -6,7 +6,13 @@ import com.github.kr328.clash.core.util.Parcelizer
 import kotlinx.serialization.Serializable
 
 @Serializable
-data class ProxyDelay(val name: String, val delay: Int) : Parcelable {
+data class ProxyDelay(
+    val name: String,
+    val delay: Int,
+    val completed: Int = 0,
+    val total: Int = 0,
+    val passed: Int = 0,
+) : Parcelable {
     override fun writeToParcel(parcel: Parcel, flags: Int) {
         Parcelizer.encodeToParcel(serializer(), parcel, this)
     }

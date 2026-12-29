@@ -3,8 +3,11 @@ package progress
 import "time"
 
 type Delay struct {
-	Name  string `json:"name"`
-	Delay int    `json:"delay"`
+	Name      string `json:"name"`
+	Delay     int    `json:"delay"`
+	Completed int    `json:"completed,omitempty"`
+	Total     int    `json:"total,omitempty"`
+	Passed    int    `json:"passed,omitempty"`
 }
 
 const (

@@ -88,6 +88,7 @@ internal class NodeGrid(
     private val test: (String) -> Unit,
     private val latest: (String) -> Int?,
     private val testing: (String) -> Boolean,
+    private val groupDelays: () -> Map<String, Int>?,
 ) : RecyclerView.Adapter<NodeGrid.Holder>() {
     class Holder(val card: NodeCard) : RecyclerView.ViewHolder(card)
 
@@ -187,7 +188,7 @@ internal class NodeGrid(
             loaded.clear()
             error = result == null || result.error.isNotEmpty()
             total = result?.total ?: 0
-            if (result != null) loaded[result.offset / PAGE] = result
+            if (result != null) loaded[result.offset / PAGE] = result.withLiveOrder()
             notifyDataSetChanged()
             resize()
             pendingFocus = result?.position ?: -1
@@ -236,7 +237,25 @@ internal class NodeGrid(
         }
     }
 
+    // A complete, unsectioned list can move immediately without waiting for IPC.
+    // Also apply the latest batch to any older page query that just finished.
+    private fun DashboardResult.withLiveOrder(): DashboardResult {
+        if (!overlay || source.sort != "-delay" || nodes.size != total || nodes.any { it.section }) return this
+        val live = groupDelays() ?: return this
+        val ordered = nodes.sortedByDescending { live[it.name] ?: 0 }
+        return if (ordered == nodes) this else copy(nodes = ordered)
+    }
+
     fun redraw() {
+        val first = if (overlay && total in 1..PAGE) loaded[0] else null
+        if (first != null) {
+            val ordered = first.withLiveOrder()
+            if (ordered !== first) {
+                loaded[0] = ordered
+                notifyItemRangeChanged(0, ordered.nodes.size, true)
+                return
+            }
+        }
         for (i in 0 until view.childCount) {
             val child = view.getChildAt(i)
             val pos = view.getChildAdapterPosition(child)

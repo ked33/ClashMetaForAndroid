@@ -47,6 +47,7 @@ class ProxyDesign(
     internal val updating = mutableSetOf<String>()
     internal val local = mutableMapOf<String, String>()
     private val delays = mutableMapOf<Source?, MutableMap<String,Int>>()
+    private val groupProgress = mutableMapOf<Source, ProxyDelay>()
     private var names = emptyList<String>()
     private var providerNames = emptyList<String>()
     private var provider = false
@@ -470,10 +471,12 @@ class ProxyDesign(
             val links = context.row()
             links.contentDescription = context.getString(R.string.dash_chain)
             links.pad(8)
+            links.setOnClickListener { test(Test(key)) }
             chainLinks = links
             bindLinks(key)
             container.addView(HorizontalScrollView(context).apply {
                 isHorizontalScrollBarEnabled = false
+                isFillViewport = true
                 addView(links)
             },MATCH,WRAP)
         }
@@ -539,6 +542,15 @@ class ProxyDesign(
     }
     internal fun isGroupTesting(source: Source) =
         Test(source) in running || Test(null) in running
+    internal fun groupDelays(source: Source): Map<String, Int>? =
+        if (Test(source) in running) delays[source] else null
+
+    internal fun groupTestLabel(source: Source, count: Int): String? {
+        val progress = groupProgress[source]
+        if (Test(source) in running) return "${progress?.completed ?: 0}/${progress?.total ?: count}"
+        return progress?.let { "${it.passed} ✅，${it.completed - it.passed} ❎" }
+    }
+
     internal fun select(source: Source, name: String) {
         requests.trySend(Request.Select(source.name,name,prefs.disconnect))
     }
@@ -553,9 +565,13 @@ class ProxyDesign(
         if (source == null) {
             pendingDelayClears.clear()
             delays.clear()
+            groupProgress.clear()
         } else {
             pendingDelayClears.remove(source)
-            if (test.node == null) delays.remove(source) else delays[source]?.remove(test.node)
+            if (test.node == null) {
+                groupProgress.remove(source)
+                delays.remove(source)
+            } else delays[source]?.remove(test.node)
         }
         running.add(test)
         val settings = TestSettings(source?.provider == true,source == null,prefs.url,prefs.timeout)
@@ -566,26 +582,48 @@ class ProxyDesign(
     private fun Request.TestNodes.target() = Test(name?.let { Source(it,settings.provider) },node)
 
     fun results(request: Request.TestNodes, batch: List<ProxyDelay>) {
-        if (!active || batch.isEmpty()) return
-        val target = request.target().source
+        val test = request.target()
+        if (batch.isEmpty() || test !in running) return
+        val target = test.source
         val map = delays.getOrPut(target) { mutableMapOf() }
         for (result in batch) map[result.name] = result.delay
+        if (target != null && !target.provider && test.node == null) {
+            // A conflated batch retains insertion order, not completion order.
+            groupProgress[target] = batch.maxBy { it.completed }
+        }
+        if (!active) return
         pages.redraw()
         visibleCards().forEach { it.drawLatency() }
         if (prefs.sort.endsWith("delay") || prefs.hide) pages.delaysChanged()
     }
     fun finishTest(request: Request.TestNodes, success: Boolean) {
         val test = request.target()
-        running.remove(test)
-        if (running.none { it.source == test.source }) {
-            if (active && test.source != null) pendingDelayClears.add(test.source)
-            else delays.remove(test.source)
+        if (!running.remove(test)) return
+        val source = test.source
+        if (source != null && test.node == null) {
+            val result = groupProgress[source]
+            if (success && result != null && result.completed == result.total) {
+                launch(Dispatchers.Main) {
+                    delay(3000)
+                    // A retry may already be showing an identical count for a new run.
+                    if (groupProgress[source] === result) {
+                        groupProgress.remove(source)
+                        if (active && panel?.source == source) panel?.drawLatency()
+                    }
+                }
+            } else groupProgress.remove(source)
+        }
+        if (running.none { it.source == source }) {
+            if (active && source != null) pendingDelayClears.add(source)
+            else delays.remove(source)
         }
         if (active) {
-            if (success && test.node == null) message(R.string.dash_tested)
+            if (success && test.node == null && (source == null || panel?.source != source)) {
+                message(R.string.dash_tested)
+            }
             redraw()
-            if (test.source == null) refresh()
-            else refreshOne(test.source, if (prefs.sort.endsWith("delay")) test.node.orEmpty() else "")
+            if (source == null) refresh()
+            else refreshOne(source, if (prefs.sort.endsWith("delay")) test.node.orEmpty() else "")
         }
     }
     internal fun update(names: List<String>) {
@@ -681,6 +719,7 @@ class ProxyDesign(
     fun started() {
         active = true
         pages.active = true
+        panel?.drawLatency()
         loading.visible(false)
         body.visible(true)
         refresh()
@@ -696,6 +735,8 @@ class ProxyDesign(
         pages.invalidate()
         loaded = false
         running.clear()
+        delays.clear()
+        groupProgress.clear()
         updating.clear()
         revisions.clear()
         pendingDelayClears.clear()
@@ -715,7 +756,7 @@ class ProxyDesign(
         pendingDelayClears.clear()
         icons.stop()
         visibleCards().forEach { it.pause() }
-        delays.clear()
+        delays.keys.retainAll(running.map { it.source }.toSet())
         updateSampling()
     }
 

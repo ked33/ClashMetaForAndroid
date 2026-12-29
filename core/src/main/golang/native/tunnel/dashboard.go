@@ -278,6 +278,18 @@ var nodeIndexes struct {
 	entries []indexEntry
 }
 
+// Take one snapshot for the entire sort, including nodes beyond the visible page.
+// Do not hold up the test callbacks while matching, sorting or serving pages.
+func (t *groupTest) snapshot() map[string]int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	result := make(map[string]int, len(t.delays))
+	for name, delay := range t.delays {
+		result[name] = delay
+	}
+	return result
+}
+
 func orderNodes(q DashboardQuery, list []C.Proxy, filter matcher) []int {
 	key := pageKey{q.Name, q.Search, q.Local, q.Sort, q.Provider, q.Hide, q.Sections, q.Version, len(list)}
 	nodeIndexes.Lock()
@@ -290,19 +302,38 @@ func orderNodes(q DashboardQuery, list []C.Proxy, filter matcher) []int {
 	}
 	indices := make([]int, 0, len(list))
 	delays := make(map[C.Proxy]int)
+	var live map[string]int
+	if q.Sort == "-delay" && !q.Provider {
+		if test, ok := activeGroupTests.Load(q.Name); ok {
+			live = test.(*groupTest).snapshot()
+		}
+	}
 	for i, p := range list {
 		if !filter.matches(p.Name()) {
 			continue
 		}
 		_, group := p.Adapter().(outboundgroup.ProxyGroup)
-		if q.Hide && !group && delayFor(p, delays) == 0 {
-			continue
+		if q.Hide && !group {
+			d, done := live[p.Name()]
+			if !done {
+				d = delayFor(p, delays)
+			}
+			if d == 0 {
+				continue
+			}
 		}
 		indices = append(indices, i)
 	}
 	if q.Sort != "" {
 		sort.SliceStable(indices, func(i, j int) bool {
 			a, b := list[indices[i]], list[indices[j]]
+			if q.Sort == "-delay" {
+				// Zero (failed or pending) belongs after every measured average.
+				if live != nil {
+					return live[a.Name()] > live[b.Name()]
+				}
+				return delayFor(a, delays) > delayFor(b, delays)
+			}
 			_, ga := a.Adapter().(outboundgroup.ProxyGroup)
 			_, gb := b.Adapter().(outboundgroup.ProxyGroup)
 			if ga != gb {
@@ -323,9 +354,6 @@ func orderNodes(q DashboardQuery, list []C.Proxy, filter matcher) []int {
 				}
 				if db == 0 {
 					db = 1 << 30
-				}
-				if q.Sort == "-delay" {
-					return da > db
 				}
 				return da < db
 			}

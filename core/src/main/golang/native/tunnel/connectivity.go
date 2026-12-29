@@ -68,6 +68,32 @@ func globalNodes() []C.Proxy {
 // Bound simultaneous dials across groups, providers and individual tests.
 var manualSlots = make(chan struct{}, 5)
 
+// Only active whole-group checks need a separate ordering from historical delays.
+var activeGroupTests sync.Map // group name -> *groupTest
+
+type groupTest struct {
+	mu        sync.Mutex
+	delays    map[string]int
+	total     int
+	completed int
+	passed    int
+}
+
+func (t *groupTest) record(batch []progress.Delay) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for i := range batch {
+		r := &batch[i]
+		t.delays[r.Name] = r.Delay
+		t.completed++
+		if r.Delay > 0 {
+			t.passed++
+		}
+		// Binder can merge batches by name. Each result carries the counts so far.
+		r.Completed, r.Total, r.Passed = t.completed, t.total, t.passed
+	}
+}
+
 func HealthCheck(name string, report func([]progress.Delay) bool, target *string, settings TestSettings) error {
 	options := testOptions{TestURL: C.DefaultTestURL}
 	var list []C.Proxy
@@ -112,6 +138,16 @@ func HealthCheck(name string, report func([]progress.Delay) bool, target *string
 	timeout := settings.Timeout
 	if timeout < 250 || timeout > 60000 {
 		timeout = 5000
+	}
+	if report != nil && target == nil && !settings.All && !settings.Provider {
+		test := &groupTest{delays: make(map[string]int), total: len(list)}
+		activeGroupTests.Store(name, test)
+		defer activeGroupTests.CompareAndDelete(name, test)
+		notify := report
+		report = func(batch []progress.Delay) bool {
+			test.record(batch)
+			return notify(batch)
+		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
